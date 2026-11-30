@@ -151,11 +151,18 @@ function decodeJsonPart(part: string): Record<string, unknown> {
  * Signature ES256 against JWKS; iss exact; exp in the future; nbf honored;
  * iat required and sane; aud must contain the audience (azp rules applied);
  * nonce must match when given.
+ *
+ * With `purpose: "access_token"` (OAuth 2.1 resource-server checks for
+ * the MCP endpoint) the ID-token-only rules relax in exactly two
+ * places: the RFC 9068 `at+jwt` typ is accepted, and azp is ignored
+ * (azp is an ID-token claim; JWT access tokens carry client_id
+ * instead). Signature, issuer, lifetime and audience checks are
+ * identical.
  */
 export async function verifyJwt(
   env: Env,
   token: string,
-  opts: { audience: string; nonce?: string },
+  opts: { audience: string; nonce?: string; purpose?: "id_token" | "access_token" },
 ): Promise<VerifiedToken> {
   if (!opts.audience) throw new Error("audience is required");
   if (token.length === 0 || token.length > JWT_MAX_LENGTH) {
@@ -174,7 +181,11 @@ export async function verifyJwt(
   if (header["alg"] !== "ES256") throw new Error("unexpected JWT alg");
   if (header["crit"] !== undefined) throw new Error("unsupported crit");
   const typ = header["typ"];
-  if (typ !== undefined && typ !== "JWT" && typ !== "jwt") {
+  const allowedTyps =
+    opts.purpose === "access_token"
+      ? ["JWT", "jwt", "at+jwt"]
+      : ["JWT", "jwt"];
+  if (typ !== undefined && !allowedTyps.includes(typ as string)) {
     throw new Error("unexpected JWT typ");
   }
   const issuer = env.OIDC_ISSUER.replace(/\/+$/, "");
@@ -204,12 +215,14 @@ export async function verifyJwt(
   const aud = claims["aud"];
   const audiences = Array.isArray(aud) ? aud : aud ? [aud] : [];
   if (!audiences.includes(opts.audience)) throw new Error("audience mismatch");
-  const azp = claims["azp"];
-  if (audiences.length > 1 && azp !== opts.audience) {
-    throw new Error("azp mismatch for multi-audience token");
-  }
-  if (azp !== undefined && azp !== opts.audience) {
-    throw new Error("azp mismatch");
+  if (opts.purpose !== "access_token") {
+    const azp = claims["azp"];
+    if (audiences.length > 1 && azp !== opts.audience) {
+      throw new Error("azp mismatch for multi-audience token");
+    }
+    if (azp !== undefined && azp !== opts.audience) {
+      throw new Error("azp mismatch");
+    }
   }
   if (opts.nonce !== undefined) {
     const claimNonce = claims["nonce"];

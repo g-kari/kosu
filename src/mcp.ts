@@ -7,9 +7,12 @@
  * identically. Every tool takes an explicit tenant_id, except that an
  * API-key principal is bound to its key's tenant and may omit it.
  *
- * Read/write classification drives scope enforcement for API keys:
- * a read-only key may call read tools even though the MCP transport
- * itself is POST (see src/routes/mcp.ts).
+ * Read/write classification drives scope enforcement for API keys
+ * and OAuth access tokens: a read-only credential may call read
+ * tools even though the MCP transport itself is POST (see
+ * src/routes/mcp.ts). OAuth principals are not tenant-bound, so
+ * like sessions they must pass tenant_id explicitly, and tenant
+ * access is decided by the membership guards.
  */
 import { badRequest, forbidden, notFound } from "./errors";
 import {
@@ -379,11 +382,15 @@ export async function callMcpTool(
   const tool = MCP_TOOLS.find((t) => t.name === name);
   if (!tool) throw badRequest(`Unknown tool "${name}"`);
   if (
-    principal.kind === "api_key" &&
+    (principal.kind === "api_key" || principal.kind === "oauth") &&
     !tool.readOnly &&
     !principal.scopes.includes("write")
   ) {
-    throw forbidden("This API key is read-only");
+    throw forbidden(
+      principal.kind === "oauth"
+        ? "This access token is read-only (the kosu:write scope is required)"
+        : "This API key is read-only",
+    );
   }
   const args: Args =
     rawArgs && typeof rawArgs === "object" && !Array.isArray(rawArgs)

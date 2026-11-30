@@ -27,6 +27,16 @@ export type Principal =
       tenantId: string;
       keyId: string;
       scopes: string[];
+    }
+  | {
+      // OAuth 2.1 access token issued by 0g0-id for the MCP endpoint
+      // (src/oauth.ts). Not tenant-bound: tenant access is decided by
+      // membership guards, exactly like a session. `scopes` uses the
+      // API-key model ("read" / "write") mapped from the token's
+      // kosu:read / kosu:write scopes.
+      kind: "oauth";
+      accountId: string;
+      scopes: string[];
     };
 
 export interface Variables {

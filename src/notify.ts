@@ -14,6 +14,12 @@
  * account's UTC offset). Quiet hours suppress webhook delivery only;
  * in-app rows are still recorded. Deadline reminders are produced by
  * `runDeadlineReminders`, driven from the Worker's scheduled handler.
+ *
+ * Machine events for AI automation (timer_started / timer_stopped /
+ * time_entry_created / time_entry_updated) skip the recipient model
+ * entirely: `dispatchWebhookEvent` fans them out to the tenant's
+ * subscribed endpoints directly, with the same signing and delivery
+ * log, so an AI agent can react to time tracking as it happens.
  */
 import { nowIso } from "./accounts";
 import { decryptField, encryptField } from "./crypto";
@@ -43,6 +49,13 @@ export const NOTIFICATION_KINDS = [
   "automation",
   "login_alert",
   "report_ready",
+  // AI automation hook events: tenant-level webhooks only (no in-app
+  // rows, no per-account channel prefs). Dispatched by
+  // dispatchWebhookEvent from the time-entry service layer.
+  "timer_started",
+  "timer_stopped",
+  "time_entry_created",
+  "time_entry_updated",
 ] as const;
 export type NotificationKind = (typeof NOTIFICATION_KINDS)[number];
 
@@ -347,6 +360,131 @@ export interface NotifyEvent {
   dedupeKey?: string | null;
 }
 
+/** Endpoints in the tenant that are active and subscribed to `kind`. */
+function subscribedEndpoints(
+  endpoints: WebhookEndpointRow[],
+  kind: string,
+): WebhookEndpointRow[] {
+  return endpoints.filter((e) => {
+    try {
+      const parsed: unknown = JSON.parse(e.events_json);
+      return (
+        Array.isArray(parsed) &&
+        (parsed.includes(kind) || parsed.includes("*"))
+      );
+    } catch {
+      return false;
+    }
+  });
+}
+
+/**
+ * POST one pre-built body to one endpoint (HMAC-SHA256 signed) and log
+ * the attempt to webhook_deliveries. Single attempt, best-effort:
+ * failures are recorded in the log row, never thrown.
+ */
+async function deliverToEndpoint(
+  env: Env,
+  endpoint: WebhookEndpointRow,
+  input: {
+    tenantId: string;
+    kind: string;
+    recipientAccountId: string | null;
+    body: string;
+    now: string;
+  },
+  fetcher: Fetcher,
+): Promise<void> {
+  let statusCode: number | null = null;
+  let error: string | null = null;
+  try {
+    const secret = await decryptField(
+      env.FIELD_ENCRYPTION_KEY,
+      endpoint.secret_enc,
+    );
+    const signature = await hmacSha256Hex(secret, input.body);
+    const res = await fetcher(endpoint.url, {
+      method: "POST",
+      headers: {
+        "content-type": "application/json",
+        "x-kosu-event": input.kind,
+        "x-kosu-signature": `sha256=${signature}`,
+      },
+      body: input.body,
+    });
+    statusCode = res.status;
+  } catch (err) {
+    error = err instanceof Error ? err.message.slice(0, 200) : "fetch failed";
+  }
+  await env.DB.prepare(
+    "INSERT INTO webhook_deliveries (id, endpoint_id, tenant_id, event, recipient_account_id, payload_json, status_code, error, created_at) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
+  )
+    .bind(
+      randomId(), endpoint.id, input.tenantId, input.kind,
+      input.recipientAccountId, input.body, statusCode, error, input.now,
+    )
+    .run();
+}
+
+export interface WebhookEvent {
+  kind: NotificationKind;
+  tenantId: string;
+  actorAccountId?: string | null;
+  title: string;
+  payload?: Record<string, unknown>;
+  relatedType?: string | null;
+  relatedId?: string | null;
+}
+
+/**
+ * Tenant-level webhook fan-out for machine events (timer and time
+ * entry hooks for AI automation). Unlike dispatchNotifications there
+ * are no in-app rows and no per-account channel preferences: every
+ * active endpoint subscribed to the kind (or "*") receives one signed
+ * POST, and every attempt is logged to webhook_deliveries. Delivery
+ * failures are recorded, never thrown, so a dead endpoint cannot
+ * break the mutation that produced the event.
+ */
+export async function dispatchWebhookEvent(
+  env: Env,
+  event: WebhookEvent,
+  fetcher: Fetcher = (url, init) => fetch(url, init),
+  now: string = nowIso(),
+): Promise<{ webhookDeliveries: number }> {
+  const endpoints = (await listWebhooks(env, event.tenantId)).filter(
+    (e) => e.active === 1,
+  );
+  const subscribed = subscribedEndpoints(endpoints, event.kind);
+  let deliveries = 0;
+  for (const endpoint of subscribed) {
+    const body = JSON.stringify({
+      event: event.kind,
+      tenant_id: event.tenantId,
+      actor_account_id: event.actorAccountId ?? null,
+      title: event.title,
+      payload: event.payload ?? {},
+      related: event.relatedId
+        ? { type: event.relatedType ?? null, id: event.relatedId }
+        : null,
+      sent_at: now,
+    });
+    await deliverToEndpoint(
+      env,
+      endpoint,
+      {
+        tenantId: event.tenantId,
+        kind: event.kind,
+        recipientAccountId: event.actorAccountId ?? null,
+        body,
+        now,
+      },
+      fetcher,
+    );
+    deliveries++;
+  }
+  return { webhookDeliveries: deliveries };
+}
+
 export async function dispatchNotifications(
   env: Env,
   event: NotifyEvent,
@@ -363,17 +501,7 @@ export async function dispatchNotifications(
   const endpoints = (await listWebhooks(env, event.tenantId)).filter(
     (e) => e.active === 1,
   );
-  const subscribed = endpoints.filter((e) => {
-    try {
-      const parsed: unknown = JSON.parse(e.events_json);
-      return (
-        Array.isArray(parsed) &&
-        (parsed.includes(event.kind) || parsed.includes("*"))
-      );
-    } catch {
-      return false;
-    }
-  });
+  const subscribed = subscribedEndpoints(endpoints, event.kind);
   const deliveredEndpoints = new Set<string>();
 
   for (const recipientId of recipients) {
@@ -422,35 +550,18 @@ export async function dispatchNotifications(
             : null,
           sent_at: now,
         });
-        let statusCode: number | null = null;
-        let error: string | null = null;
-        try {
-          const secret = await decryptField(
-            env.FIELD_ENCRYPTION_KEY,
-            endpoint.secret_enc,
-          );
-          const signature = await hmacSha256Hex(secret, body);
-          const res = await fetcher(endpoint.url, {
-            method: "POST",
-            headers: {
-              "content-type": "application/json",
-              "x-kosu-event": event.kind,
-              "x-kosu-signature": `sha256=${signature}`,
-            },
+        await deliverToEndpoint(
+          env,
+          endpoint,
+          {
+            tenantId: event.tenantId,
+            kind: event.kind,
+            recipientAccountId: recipientId,
             body,
-          });
-          statusCode = res.status;
-        } catch (err) {
-          error = err instanceof Error ? err.message.slice(0, 200) : "fetch failed";
-        }
-        await env.DB.prepare(
-          "INSERT INTO webhook_deliveries (id, endpoint_id, tenant_id, event, recipient_account_id, payload_json, status_code, error, created_at) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
-        )
-          .bind(
-            randomId(), endpoint.id, event.tenantId, event.kind,
-            recipientId, body, statusCode, error, now,
-          )
-          .run();
+            now,
+          },
+          fetcher,
+        );
         deliveries++;
       }
     }

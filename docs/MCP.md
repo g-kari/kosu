@@ -11,19 +11,61 @@ Codex / dsh 等）から操作するためのエンドポイントです。
 - プロトコル版: `2025-03-26`（`2024-11-05` / `2025-06-18` の
   initialize にも応答します）
 
-## 認証
+## 認証（OAuth 2.1 が主経路）
 
-- `Authorization: Bearer <Kosu API キー>` を推奨します。API キーは
-  Kosu の画面（テナント設定 → API キー）で発行し、発行テナントに
-  紐付きます。
+MCP の認可仕様（プロトコル 2025-03-26 / 2025-06-18）に沿った
+OAuth 2.1 を主経路とします。認可サーバーは 0g0-id
+（`https://id.0g0.xyz`、Kosu のブラウザログインと同じ IdP）で、
+Kosu 自身はリソースサーバーとしてアクセストークンを検証する
+だけです。クライアント登録も 0g0-id 側で行います。
+
+**この発見メタデータ自体が「配布」の仕組みです。** OAuth 対応の
+MCP クライアントには URL `https://kosu.0g0.xyz/mcp` を渡すだけで、
+あとはクライアントが下記の発見手順を自動でたどって接続を
+組み立てます。API キーを発行・貼り付ける手順は要りません。
+
+接続手順（クライアント側の動作）:
+
+1. **リソース発見**: `GET https://kosu.0g0.xyz/.well-known/oauth-protected-resource`
+   （`/mcp` 向けは `/.well-known/oauth-protected-resource/mcp`）が
+   Protected Resource Metadata を返します。
+   `resource` は `https://kosu.0g0.xyz/mcp`、
+   `authorization_servers` は `["https://id.0g0.xyz"]`、
+   `scopes_supported` は `["kosu:read", "kosu:write"]` です。
+   未認証で `POST /mcp` を呼んだ場合も、401 とともに
+   `WWW-Authenticate: Bearer resource_metadata="..."` が返り、
+   同じ発見ができます。
+2. **認可サーバーの発見と登録**: 0g0-id の
+   `/.well-known/openid-configuration` を取得し、動的クライアント
+   登録（`registration_endpoint`）でクライアントを登録します。
+3. **認可**: 認可コード + PKCE（S256）で認可します。トークン
+   要求ではリソース指標（RFC 8707）として
+   `resource=https://kosu.0g0.xyz/mcp` を指定し、スコープは
+   `kosu:read`（読み取りのみ）または `kosu:write`（読み書き、
+   read を含む）を要求します。
+4. **接続**: `Authorization: Bearer <アクセストークン>` で
+   `POST /mcp` を呼びます。Kosu はトークンを 0g0-id の JWKS
+   （ES256）で検証し、`sub` をログイン時と同じ対応表で内部
+   アカウントに引きます（sub が画面・API・監査に出ることは
+   ありません）。
+
+OAuth プリンシパルはテナントに紐付かないため、ツールの引数
+`tenant_id` は必須で、アクセス可否はセッションと同じく
+テナントのメンバーシップで判定します。
+
+その他の認証方法（従来どおり利用可能）:
+
+- `Authorization: Bearer <Kosu API キー>`: サーバー間連携向け。
+  API キーは Kosu の画面（テナント設定 → API キー）で発行し、
+  発行テナントに紐付きます。この場合 `tenant_id` はキーの
+  テナントと一致しなければならず、省略できます。
 - ブラウザのセッション Cookie でも呼べます（同一オリジン検査が
-  REST と同様に効きます）。
-- スコープ: 読み取り専用キー（`read` のみ）は読み取りツールだけ
-  呼べます。書き込みツールは `isError` で拒否されます。MCP の
-  トランスポート自体は POST なので、スコープ判定はツール単位で
-  行います。
-- ツールの引数 `tenant_id` は、API キーの場合はキーのテナントと
-  一致しなければならず、省略できます。セッションの場合は必須です。
+  REST と同様に効きます）。この場合 `tenant_id` は必須です。
+
+スコープ: 読み取り専用の資格情報（API キーの `read` のみ、
+OAuth の `kosu:read` のみ）は読み取りツールだけ呼べます。
+書き込みツールは `isError` で拒否されます。MCP のトランスポート
+自体は POST なので、スコープ判定はツール単位で行います。
 
 ## 注意（暗号化）
 

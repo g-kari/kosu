@@ -17,6 +17,7 @@ import { ApiError, badRequest, conflict, notFound } from "./errors";
 import { cleanName, guard, loadTenant, loadWorkspace, loadTeam, loadProject } from "./hierarchy";
 import { recordTaskHistory } from "./history";
 import { assertEntryEditable } from "./locks";
+import { dispatchWebhookEvent, type NotificationKind } from "./notify";
 import { recordChange } from "./sync-core";
 import { addDays, isDateString, roundSeconds, secondsBetween, weekStartOn, localDayRangeUtc } from "./timecalc";
 import { resolveRounding } from "./settings";
@@ -1051,6 +1052,44 @@ function finalizeEntryTimes(input: {
   return { endedAt, durationSeconds };
 }
 
+/**
+ * Fire a tenant-level webhook event for a time entry mutation (AI
+ * automation hooks). Best-effort by construction: delivery failures
+ * are logged in webhook_deliveries and never fail the mutation.
+ */
+async function dispatchEntryEvent(
+  env: Env,
+  kind: Extract<
+    NotificationKind,
+    | "timer_started"
+    | "timer_stopped"
+    | "time_entry_created"
+    | "time_entry_updated"
+  >,
+  row: TimeEntryRow,
+  actorAccountId: string,
+): Promise<void> {
+  const titles: Record<typeof kind, string> = {
+    timer_started: "タイマーを開始しました",
+    timer_stopped: "タイマーを停止しました",
+    time_entry_created: "工数を記録しました",
+    time_entry_updated: "工数を更新しました",
+  };
+  try {
+    await dispatchWebhookEvent(env, {
+      kind,
+      tenantId: row.tenant_id,
+      actorAccountId,
+      title: titles[kind],
+      payload: { entry: publicEntry(row) },
+      relatedType: "time_entry",
+      relatedId: row.id,
+    });
+  } catch (err) {
+    console.error("time entry webhook dispatch failed", err);
+  }
+}
+
 export async function insertEntry(
   env: Env,
   input: {
@@ -1112,6 +1151,7 @@ export async function insertEntry(
     accountId: source.accountId,
     deviceId: source.deviceId ?? null,
   });
+  await dispatchEntryEvent(env, "time_entry_created", row, source.accountId);
   return row;
 }
 
@@ -1188,6 +1228,14 @@ export async function applyEntryPatch(
     accountId: source.accountId,
     deviceId: source.deviceId ?? null,
   });
+  if (!next.deleted_at) {
+    await dispatchEntryEvent(
+      env,
+      "time_entry_updated",
+      next,
+      source.accountId,
+    );
+  }
   return next;
 }
 
@@ -1328,7 +1376,7 @@ export async function startTimer(
       `Another timer is already running (${running.id})`,
     );
   }
-  return insertEntry(
+  const row = await insertEntry(
     env,
     {
       tenantId: input.tenantId,
@@ -1342,6 +1390,8 @@ export async function startTimer(
     },
     { accountId: principal.accountId },
   );
+  await dispatchEntryEvent(env, "timer_started", row, principal.accountId);
+  return row;
 }
 
 export async function stopTimer(
@@ -1382,6 +1432,7 @@ export async function stopTimer(
     payload: publicEntry(next),
     accountId: principal.accountId,
   });
+  await dispatchEntryEvent(env, "timer_stopped", next, principal.accountId);
   return next;
 }
 

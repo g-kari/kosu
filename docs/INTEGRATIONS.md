@@ -131,6 +131,74 @@
   受付トークン のハッシュなどの秘密情報全般（接続には
   `has_secret` フラグだけが付きます）。
 
+## 工数イベントの Webhook（AI 自動化フック）
+
+テナント単位の送信 Webhook（画面のテナント設定 → Webhook、または
+`POST /api/v1/tenants/:tenantId/webhooks`、テナント管理者のみ）で、
+工数まわりのイベントを購読できます。AI エージェントや自動化
+スクリプトが、タイマーと工数の変化にその場で反応するための
+フックです。
+
+購読できる工数イベント:
+
+| イベント | 発火タイミング |
+|---|---|
+| `time_entry_created` | 工数エントリが作成されたとき（タイマー開始時の作成も含む） |
+| `time_entry_updated` | 工数エントリが編集されたとき |
+| `timer_started` | タイマーが開始されたとき（`time_entry_created` の直後） |
+| `timer_stopped` | タイマーが停止されたとき（このイベントのみ） |
+
+`events` に `"*"` を指定すると全イベントを購読できます。
+
+通知系の Webhook との違い: これらのイベントには受信者という
+概念がないため、アプリ内通知は作られず、個人の通知設定
+（kind 別 on/off、静音時間）も適用されません。購読している
+有効なエンドポイントすべてへ、テナント単位で配信します。
+
+ペイロード（通知系と同じ封筒形式）:
+
+```json
+{
+  "event": "timer_started",
+  "tenant_id": "<tenant-id>",
+  "actor_account_id": "<操作したアカウントの内部ID>",
+  "title": "タイマーを開始しました",
+  "payload": { "entry": { "id": "...", "task_id": "...",
+    "started_at": "...", "ended_at": null, "note_enc": null } },
+  "related": { "type": "time_entry", "id": "<entry-id>" },
+  "sent_at": "2026-11-30T00:00:00.000Z"
+}
+```
+
+`payload.entry` は REST の工数表現と同じで、メモは暗号文
+（`note_enc`）のままです。
+
+- 署名: ヘッダー `x-kosu-signature: sha256=<hex>` に、エンド
+  ポイントのシークレット（作成時に1回だけ表示）でリクエスト
+  ボディ全体を HMAC-SHA256 した値が入ります。イベント名は
+  `x-kosu-event` ヘッダーでも分かります。受信側は署名を検証
+  してから処理してください。
+- 配信ログ: 全試行が `webhook_deliveries` に記録されます
+  （ステータスコードとエラー含む）。配信は1回のみで、失敗して
+  も自動再送はしません。配信の失敗が工数の記録自体を失敗
+  させることはありません。
+
+受信側の最小サンプル（疑似コード）:
+
+```js
+// POST /hooks/kosu
+const ok = timingSafeEqual(
+  "sha256=" + hmacSha256Hex(process.env.KOSU_WEBHOOK_SECRET, rawBody),
+  req.headers["x-kosu-signature"],
+);
+if (!ok) return reply(401);
+const { event, payload } = JSON.parse(rawBody);
+if (event === "timer_stopped") {
+  // payload.entry に停止したエントリが入っている
+}
+return reply(200);
+```
+
 ## セキュリティメモ
 
 - 受信 Webhook は接続ごとのシークレットで HMAC-SHA256 署名を

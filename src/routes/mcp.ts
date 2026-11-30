@@ -4,15 +4,30 @@
  * notifications are accepted and dropped. There is no server-initiated
  * stream, so GET/DELETE answer 405.
  *
- * Auth: `Authorization: Bearer <Kosu API key>` (the key's tenant is the
- * default tenant for every tool) or the browser session cookie. API-key
- * scopes are enforced per tool inside the dispatcher (src/mcp.ts),
- * because the transport is POST even for reads.
+ * Auth (in order): an OAuth 2.1 access token issued by 0g0-id
+ * (JWT Bearer; see src/oauth.ts and the Protected Resource Metadata
+ * below), a `Authorization: Bearer <Kosu API key>` (the key's tenant
+ * is the default tenant for every tool), or the browser session
+ * cookie. Credential scopes are enforced per tool inside the
+ * dispatcher (src/mcp.ts), because the transport is POST even for
+ * reads. Unauthenticated requests get a 401 with a
+ * `WWW-Authenticate: Bearer resource_metadata="..."` challenge so
+ * MCP clients can discover the authorization server on their own.
  */
 import { Hono } from "hono";
-import { assertSameOriginForSessionMutation, resolvePrincipal } from "../auth";
+import {
+  assertSameOriginForSessionMutation,
+  bearerToken,
+  resolvePrincipal,
+} from "../auth";
 import { ApiError } from "../errors";
 import { MCP_TOOLS, callMcpTool } from "../mcp";
+import {
+  looksLikeJwt,
+  protectedResourceMetadata,
+  resolveOAuthPrincipal,
+  wwwAuthenticateHeader,
+} from "../oauth";
 import type { Env, Principal, Variables } from "../types";
 import type { Ctx } from "./http";
 
@@ -120,11 +135,38 @@ async function handleRequest(
   }
 }
 
+// RFC 9728 Protected Resource Metadata. Served both at the bare
+// well-known path and at the /mcp-suffixed path the
+// WWW-Authenticate challenge points to. This document is the
+// distribution mechanism for the OAuth connection: a client given
+// only the Kosu URL can discover the authorization server (0g0-id),
+// the scopes and the resource identifier from it.
+const resourceMetadata = (c: Ctx) =>
+  c.json(protectedResourceMetadata(c.env, c.req.url));
+mcpRoutes.get("/.well-known/oauth-protected-resource", resourceMetadata);
+mcpRoutes.get("/.well-known/oauth-protected-resource/mcp", resourceMetadata);
+
 mcpRoutes.post("/mcp", async (c) => {
-  const principal = await resolvePrincipal(c);
+  const token = bearerToken(c);
+  let principal: Principal | null = null;
+  let authError: string | undefined;
+  if (token && looksLikeJwt(token)) {
+    // A JWT-shaped Bearer token is an OAuth access token from
+    // 0g0-id, never an API key: verify it as one, and fail closed
+    // with an invalid_token challenge when it does not verify.
+    principal = await resolveOAuthPrincipal(c.env, token, c.req.url);
+    if (!principal) authError = "invalid_token";
+  } else {
+    principal = await resolvePrincipal(c);
+  }
   if (!principal) {
+    c.header("WWW-Authenticate", wwwAuthenticateHeader(c.req.url, authError));
     return c.json(
-      rpcError(null, -32001, "Authentication required (Bearer API key)"),
+      rpcError(
+        null,
+        -32001,
+        "Authentication required (OAuth access token or Bearer API key)",
+      ),
       401,
     );
   }

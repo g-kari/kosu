@@ -347,29 +347,27 @@ describe("dashboard and gantt feed", () => {
       assignee_account_id: owner.accountId,
       due_date: "2026-11-20",
     });
-    const now = Date.now();
+    // Use the same fixed UTC day for the entry and dashboard request.
+    const referenceTime = Date.UTC(2026, 10, 20, 12);
     db.seed("time_entries", {
       id: "entry-today",
       tenant_id: h.tenantId,
       workspace_id: h.workspaceId,
       task_id: task.id,
       account_id: owner.accountId,
-      started_at: new Date(now - 30 * 60 * 1000).toISOString(),
-      ended_at: new Date(now - 10 * 60 * 1000).toISOString(),
+      started_at: new Date(referenceTime - 30 * 60 * 1000).toISOString(),
+      ended_at: new Date(referenceTime - 10 * 60 * 1000).toISOString(),
       duration_seconds: 1200,
       note_enc: null,
       version: 1,
       long_running: 0,
-      created_at: new Date(now - 30 * 60 * 1000).toISOString(),
-      updated_at: new Date(now - 10 * 60 * 1000).toISOString(),
+      created_at: new Date(referenceTime - 30 * 60 * 1000).toISOString(),
+      updated_at: new Date(referenceTime - 10 * 60 * 1000).toISOString(),
       deleted_at: null,
     });
-    const local = new Date();
-    const date = `${local.getFullYear()}-${String(local.getMonth() + 1).padStart(2, "0")}-${String(local.getDate()).padStart(2, "0")}`;
-    const tz = -local.getTimezoneOffset();
     const res = await call(
       db,
-      `${h.tenantPath}/dashboard?date=${date}&tz=${tz}`,
+      `${h.tenantPath}/dashboard?date=2026-11-20&tz=0`,
       { cookie: owner.cookie },
     );
     expect(res.status).toBe(200);

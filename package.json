@@ -1,6 +1,6 @@
 {
   "dependencies": {
-    "hono": "^4.6.14"
+    "hono": "^5.0.0"
   },
   "description": "Kosu — 工数・タスク管理サービス（Workers + D1 + R2、MCP対応、OIDCログイン）",
   "devDependencies": {

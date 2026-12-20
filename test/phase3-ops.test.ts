@@ -435,6 +435,64 @@ describe("notification preferences and webhooks", () => {
     expect(assigned[0]?.title).toContain("通知あり");
   });
 
+  it("keeps notifications private to their account", async () => {
+    const db = new FakeDb();
+    const owner = await setupOwner(db);
+    const h = await buildHierarchy(db, owner.cookie);
+    const second = await setupSecondUser(db);
+    await addFullMember(db, owner, h, second);
+
+    await createTask(db, owner.cookie, h.projectPath, {
+      title: "通知の宛先確認",
+      assignee_account_id: second.accountId,
+    });
+    const secondList = await call(
+      db,
+      `/api/v1/me/notifications?tenant_id=${h.tenantId}`,
+      { cookie: second.cookie },
+    );
+    const mine = (await j(secondList)).notifications as Json[];
+    expect(mine.length).toBeGreaterThan(0);
+    const target = mine[0] as Json;
+
+    // The owner neither sees the notification nor can mark it read.
+    const ownerList = await call(
+      db,
+      `/api/v1/me/notifications?tenant_id=${h.tenantId}`,
+      { cookie: owner.cookie },
+    );
+    expect(
+      (await j(ownerList)).notifications.some(
+        (n: Json) => n.id === target.id,
+      ),
+    ).toBe(false);
+    const crossRead = await call(
+      db,
+      `/api/v1/me/notifications/${target.id}/read`,
+      { method: "POST", cookie: owner.cookie, body: {} },
+    );
+    expect(crossRead.status).toBe(404);
+
+    // The addressee can mark it read, and read-all only affects their
+    // own notifications.
+    const read = await call(
+      db,
+      `/api/v1/me/notifications/${target.id}/read`,
+      { method: "POST", cookie: second.cookie, body: {} },
+    );
+    expect(read.status).toBe(200);
+    const afterRead = await call(
+      db,
+      `/api/v1/me/notifications?tenant_id=${h.tenantId}&unread=1`,
+      { cookie: second.cookie },
+    );
+    expect(
+      (await j(afterRead)).notifications.some(
+        (n: Json) => n.id === target.id,
+      ),
+    ).toBe(false);
+  });
+
   it("creates webhook endpoints with a one-time secret and logs deliveries", async () => {
     const db = new FakeDb();
     const owner = await setupOwner(db);

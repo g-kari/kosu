@@ -652,4 +652,96 @@ describe("attachments permission checks (standing rule)", () => {
     });
     expect(list.status).toBe(404);
   });
+
+  it("denies tenant members outside the project and enforces delete ownership", async () => {
+    const db = new FakeDb();
+    const owner = await setupOwner(db);
+    const h = await buildHierarchy(db, owner.cookie);
+    const task = await createTask(db, owner.cookie, h.projectPath, {
+      title: "階層権限チェック用",
+    });
+    const env = makeEnv(db);
+    const uploadAs = async (cookie: string) =>
+      app.request(
+        `${ORIGIN}${h.projectPath}/tasks/${task.id}/attachments`,
+        {
+          method: "POST",
+          headers: {
+            cookie,
+            origin: ORIGIN,
+            "x-file-name": encodeURIComponent("note.txt"),
+            "content-type": "text/plain",
+          },
+          body: new TextEncoder().encode("内容"),
+        },
+        env,
+      );
+    const ownerUpload = await uploadAs(owner.cookie);
+    expect(ownerUpload.status).toBe(201);
+    const attachment = (await j(ownerUpload)).attachment as Json;
+
+    // A tenant member with no membership in this project's hierarchy:
+    // list, download, upload and delete are all denied. The guard hides
+    // resources the caller cannot read at all behind 404.
+    const outsider = await setupSecondUser(db, "outsider@example.com");
+    await addMember(
+      db,
+      owner.cookie,
+      h.tenantPath,
+      outsider,
+      "outsider@example.com",
+    );
+    const dlOut = await call(
+      db,
+      `${h.tenantPath}/attachments/${attachment.id}`,
+      { cookie: outsider.cookie },
+    );
+    expect(dlOut.status).toBe(404);
+    const listOut = await call(
+      db,
+      `${h.projectPath}/tasks/${task.id}/attachments`,
+      { cookie: outsider.cookie },
+    );
+    expect(listOut.status).toBe(404);
+    const upOut = await uploadAs(outsider.cookie);
+    expect(upOut.status).toBe(404);
+    const delOut = await call(
+      db,
+      `${h.tenantPath}/attachments/${attachment.id}`,
+      { method: "DELETE", cookie: outsider.cookie },
+    );
+    expect(delOut.status).toBe(404);
+
+    // A project editor may read and upload, but deleting someone else's
+    // attachment requires project admin; deleting their own is fine.
+    const editor = await setupSecondUser(db, "editor@example.com");
+    await addProjectMember(db, owner.cookie, h, editor, "editor@example.com");
+    const dlEd = await call(db, `${h.tenantPath}/attachments/${attachment.id}`, {
+      cookie: editor.cookie,
+    });
+    expect(dlEd.status).toBe(200);
+    const delEd = await call(
+      db,
+      `${h.tenantPath}/attachments/${attachment.id}`,
+      { method: "DELETE", cookie: editor.cookie },
+    );
+    expect(delEd.status).toBe(403);
+    const edUpload = await uploadAs(editor.cookie);
+    expect(edUpload.status).toBe(201);
+    const edAttachment = (await j(edUpload)).attachment as Json;
+    const delOwn = await call(
+      db,
+      `${h.tenantPath}/attachments/${edAttachment.id}`,
+      { method: "DELETE", cookie: editor.cookie },
+    );
+    expect(delOwn.status).toBe(200);
+
+    // The owner's attachment survived every denied attempt above.
+    const dlOwner = await call(
+      db,
+      `${h.tenantPath}/attachments/${attachment.id}`,
+      { cookie: owner.cookie },
+    );
+    expect(dlOwner.status).toBe(200);
+  });
 });

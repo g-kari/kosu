@@ -37,6 +37,7 @@ describe("phase 6 Web UI", () => {
       "/app/time",
       "/app/gantt",
       "/app/reports",
+      "/app/notifications",
       "/app/settings",
     ]) {
       const page = await call(db, path);
@@ -54,6 +55,7 @@ describe("phase 6 Web UI", () => {
       ["/app/time", "工数"],
       ["/app/gantt", "ガント"],
       ["/app/reports", "レポート"],
+      ["/app/notifications", "通知"],
       ["/app/settings", "設定"],
     ];
     for (const [path, heading] of expected) {
@@ -85,6 +87,42 @@ describe("phase 6 Web UI", () => {
     expect(html).toContain("x-file-name");
     expect(html).not.toContain("r2.dev");
     expect(html).not.toContain("X-Amz-Signature");
+  });
+
+  it("renders the notifications panel and page (KAZAMI-346)", async () => {
+    const db = new FakeDb();
+    const owner = await setupOwner(db);
+    // Every app page carries the shell notification panel in the topbar.
+    const dash = await call(db, "/app", { cookie: owner.cookie });
+    expect(dash.status).toBe(200);
+    const dashHtml = await dash.text();
+    expect(dashHtml).toContain('id="notifBtn"');
+    expect(dashHtml).toContain('id="notifBadge"');
+    expect(dashHtml).toContain('id="notifPanel"');
+    expect(dashHtml).toContain('id="notifList"');
+    expect(dashHtml).toContain('id="notifReadAll"');
+    expect(dashHtml).toContain('href="/app/notifications"');
+    // The shared UI asset wires the panel to the existing notifications
+    // API (list, mark-read, read-all) — nothing else.
+    const assetPath = dashHtml.match(/\/assets\/ui-[a-f0-9]+\.js/)?.[0];
+    expect(assetPath).toBeTruthy();
+    const asset = await call(db, assetPath as string, {
+      cookie: owner.cookie,
+    });
+    expect(asset.status).toBe(200);
+    const js = await asset.text();
+    expect(js).toContain("/api/v1/me/notifications");
+    expect(js).toContain("/read-all");
+    // The dedicated page renders its list shell and page script.
+    const page = await call(db, "/app/notifications", {
+      cookie: owner.cookie,
+    });
+    expect(page.status).toBe(200);
+    const html = await page.text();
+    expect(html).toContain('id="notifRows"');
+    expect(html).toContain('id="nUnreadOnly"');
+    expect(html).toContain('id="nReadAll"');
+    expect(html).toContain("/api/v1/me/notifications");
   });
 
   it("renders the dashboard with due-soon and project summary sections", async () => {

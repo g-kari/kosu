@@ -11,6 +11,10 @@
  *   GET /app/time      timer, manual entries, day/week views
  *   GET /app/gantt     gantt chart inside the app shell
  *   GET /app/reports   time report viewer + CSV/JSON/print export
+ *   GET /app/notifications  in-app notifications (the shell topbar
+ *                      also carries a notification panel on every
+ *                      app page; both read the existing
+ *                      /api/v1/me/notifications endpoints)
  *   GET /app/settings  settings hub (profile, API keys, usage, links)
  *
  * Every page is a server-rendered shell whose data flows through the
@@ -281,6 +285,7 @@ window.KosuUI = (() => {
       };
     }
     refreshTimerChip();
+    initNotifications();
     setInterval(refreshTimerChip, 60000);
     setInterval(() => {
       if (runningEntry) {
@@ -456,6 +461,113 @@ window.KosuUI = (() => {
     return code;
   }
 
+  /* ---------------- notifications (shell panel) ------------------- */
+  const NOTIF_KIND_LABELS = {
+    task_assigned: "割当",
+    task_updated: "タスク更新",
+    comment: "コメント",
+    mention: "メンション",
+    submission_submitted: "提出",
+    submission_decided: "提出の判断",
+    change_request_created: "変更リクエスト",
+    change_request_decided: "変更リクエストの判断",
+    deadline_reminder: "期限リマインド",
+    sync_conflict: "同期の競合",
+    automation: "自動化",
+    login_alert: "ログイン通知",
+    report_ready: "レポート",
+    timer_started: "タイマー開始",
+    timer_stopped: "タイマー停止",
+    time_entry_created: "工数の追加",
+    time_entry_updated: "工数の更新",
+  };
+  function kindLabel(kind) { return NOTIF_KIND_LABELS[kind] || kind; }
+  function notifListPath(unreadOnly) {
+    let p = "/api/v1/me/notifications?tenant_id=" + encodeURIComponent(ctx.tenantId);
+    if (unreadOnly) p += "&unread=1";
+    return p;
+  }
+  async function refreshNotifBadge() {
+    const badge = $("notifBadge");
+    if (!badge || !ctx) return;
+    try {
+      const data = await api(notifListPath(true));
+      const n = data.notifications.length;
+      badge.textContent = n > 99 ? "99+" : String(n);
+      badge.style.display = n > 0 ? "" : "none";
+    } catch (e) { /* the badge is best-effort */ }
+  }
+  async function markNotifRead(id) {
+    await api("/api/v1/me/notifications/" + id + "/read", jsonOpts("POST"));
+  }
+  function renderNotifPanel(rows) {
+    const list = $("notifList");
+    if (!list) return;
+    list.innerHTML = "";
+    if (rows.length === 0) {
+      const li = document.createElement("li");
+      li.className = "notif-item muted";
+      li.textContent = "通知はありません";
+      list.appendChild(li);
+      return;
+    }
+    for (const n of rows) {
+      const li = document.createElement("li");
+      li.className = "notif-item" + (n.read_at ? "" : " unread");
+      const title = document.createElement("div");
+      title.className = "n-title";
+      title.textContent = n.title;
+      const meta = document.createElement("div");
+      meta.className = "n-meta";
+      meta.textContent = kindLabel(n.kind) + " ・ " + new Date(n.created_at).toLocaleString() + (n.read_at ? " ・ 既読" : " ・ 未読");
+      li.append(title, meta);
+      li.onclick = async () => {
+        try {
+          if (!n.read_at) { await markNotifRead(n.id); }
+          if (n.related_type === "task") { location.href = "/app/tasks"; return; }
+          await loadNotifPanel();
+          await refreshNotifBadge();
+        } catch (e) { const m = $("msg"); if (m) m.textContent = e.message; }
+      };
+      list.appendChild(li);
+    }
+  }
+  async function loadNotifPanel() {
+    const data = await api(notifListPath(false));
+    renderNotifPanel(data.notifications.slice(0, 20));
+  }
+  function initNotifications() {
+    const btn = $("notifBtn");
+    const panel = $("notifPanel");
+    if (!btn || !panel) return;
+    btn.onclick = async (ev) => {
+      ev.stopPropagation();
+      const open = panel.hidden;
+      panel.hidden = !open;
+      btn.setAttribute("aria-expanded", open ? "true" : "false");
+      if (open) {
+        try { await loadNotifPanel(); } catch (e) { const m = $("msg"); if (m) m.textContent = e.message; }
+      }
+    };
+    panel.onclick = (ev) => ev.stopPropagation();
+    document.addEventListener("click", () => {
+      if (!panel.hidden) { panel.hidden = true; btn.setAttribute("aria-expanded", "false"); }
+    });
+    document.addEventListener("keydown", (ev) => {
+      if (ev.key === "Escape" && !panel.hidden) { panel.hidden = true; btn.setAttribute("aria-expanded", "false"); }
+    });
+    const readAll = $("notifReadAll");
+    if (readAll) readAll.onclick = async () => {
+      try {
+        await api("/api/v1/me/notifications/read-all", jsonOpts("POST", { tenant_id: ctx.tenantId }));
+        await loadNotifPanel();
+        await refreshNotifBadge();
+      } catch (e) { const m = $("msg"); if (m) m.textContent = e.message; }
+    };
+    refreshNotifBadge();
+    setInterval(refreshNotifBadge, 60000);
+  }
+
   /* ---------------- boot ------------------------------------------ */
   async function boot() {
     try { await initContext(); } catch (e) { lock(); throw e; }
@@ -483,6 +595,7 @@ window.KosuUI = (() => {
     me: () => me,
     ctx: () => ctx,
     members, memberName,
+    kindLabel, refreshNotifBadge, markNotifRead,
     vault, vaultStatus, unlock, lock, prepareVault, createVault,
     encryptText, decryptText, decryptOrNull,
     refreshTimerChip,
@@ -498,7 +611,7 @@ window.KosuUI = (() => {
 /** Shared app script, served as a cacheable external asset (phase 8). */
 export const UI_ASSET_URL = assetUrl("ui", "js", UI_SCRIPT);
 
-type NavKey = "dashboard" | "tasks" | "time" | "gantt" | "reports" | "settings";
+type NavKey = "dashboard" | "tasks" | "time" | "gantt" | "reports" | "notifications" | "settings";
 
 function appPage(
   prefs: UserPrefs,
@@ -516,6 +629,7 @@ function appPage(
     ["time", "/app/time", t(locale, "nav.time")],
     ["gantt", "/app/gantt", t(locale, "nav.gantt")],
     ["reports", "/app/reports", t(locale, "nav.reports")],
+    ["notifications", "/app/notifications", t(locale, "nav.notifications")],
     ["settings", "/app/settings", t(locale, "nav.settings_top")],
   ];
   const nav = items
@@ -547,6 +661,11 @@ ${nav}
 <label>ワークスペース <select id="ctxWorkspace" aria-label="ワークスペース"></select></label>
 <label>プロジェクト <select id="ctxProject" aria-label="プロジェクト"></select></label>
 <span class="spacer"></span>
+<span class="notif-wrap"><button type="button" class="secondary" id="notifBtn" aria-haspopup="true" aria-expanded="false">通知<span id="notifBadge" class="notif-badge" style="display:none"></span></button>
+<div id="notifPanel" class="notif-panel" hidden>
+<div class="notif-head"><strong>通知</strong><span class="spacer"></span><button type="button" class="secondary" id="notifReadAll">すべて既読にする</button><a href="/app/notifications">一覧を開く</a></div>
+<ul id="notifList" class="notif-list"></ul>
+</div></span>
 <span id="timerChip" class="timer-chip" style="display:none"></span>
 <span class="muted" id="who"></span>
 <button type="button" class="secondary" id="logoutBtn">${t(locale, "nav.logout")}</button>
@@ -1552,6 +1671,101 @@ uiRoutes.get("/app/reports", async (c) => {
   const locale = prefs.locale;
   return c.html(
     appPage(prefs, "reports", t(locale, "reports.title"), t(locale, "reports.title"), REPORTS_HTML, REPORTS_SCRIPT),
+  );
+});
+
+/* ------------------------------------------------------------------ */
+/* Notifications                                                        */
+/* ------------------------------------------------------------------ */
+
+const NOTIF_HTML = `
+<div class="toolbar">
+  <label><span><input type="checkbox" id="nUnreadOnly"> 未読のみ</span></label>
+  <button type="button" class="secondary" id="nReadAll">すべて既読にする</button>
+  <span class="muted" id="nCount"></span>
+</div>
+<table>
+<thead><tr><th scope="col">日時</th><th scope="col">種別</th><th scope="col">タイトル</th><th scope="col">状態</th><th scope="col"></th></tr></thead>
+<tbody id="notifRows"></tbody>
+</table>
+<p class="muted">通知は選択中のテナント分を表示します。行を選ぶと既読になり、タスク関連の通知はタスク画面へ移動します。</p>`;
+
+const NOTIF_SCRIPT = `
+const ui = window.KosuUI;
+const $ = ui.$;
+async function loadNotifs() {
+  const unreadOnly = $("nUnreadOnly").checked;
+  let path = "/api/v1/me/notifications?tenant_id=" + encodeURIComponent(ui.ctx().tenantId);
+  if (unreadOnly) path += "&unread=1";
+  const data = await ui.api(path);
+  const rows = data.notifications;
+  const unread = rows.filter((n) => !n.read_at).length;
+  $("nCount").textContent = rows.length + " 件（未読 " + unread + " 件）";
+  const tbody = $("notifRows");
+  tbody.innerHTML = "";
+  if (rows.length === 0) {
+    const tr = document.createElement("tr");
+    const td = document.createElement("td");
+    td.colSpan = 5; td.className = "muted"; td.textContent = "通知はありません";
+    tr.appendChild(td);
+    tbody.appendChild(tr);
+    return;
+  }
+  for (const n of rows) {
+    const tr = document.createElement("tr");
+    if (n.related_type === "task") tr.className = "clickable";
+    const tdDate = document.createElement("td");
+    tdDate.textContent = new Date(n.created_at).toLocaleString();
+    const tdKind = document.createElement("td");
+    tdKind.textContent = ui.kindLabel(n.kind);
+    const tdTitle = document.createElement("td");
+    tdTitle.textContent = n.title;
+    if (!n.read_at) tdTitle.style.fontWeight = "700";
+    const tdState = document.createElement("td");
+    tdState.textContent = n.read_at ? "既読" : "未読";
+    const tdOp = document.createElement("td");
+    if (!n.read_at) {
+      const b = document.createElement("button");
+      b.type = "button"; b.className = "secondary"; b.textContent = "既読にする";
+      b.onclick = async (ev) => {
+        ev.stopPropagation();
+        try { await ui.markNotifRead(n.id); await loadNotifs(); await ui.refreshNotifBadge(); }
+        catch (e) { $("msg").textContent = e.message; }
+      };
+      tdOp.appendChild(b);
+    }
+    tr.append(tdDate, tdKind, tdTitle, tdState, tdOp);
+    tr.onclick = async () => {
+      try {
+        if (!n.read_at) await ui.markNotifRead(n.id);
+        if (n.related_type === "task") { location.href = "/app/tasks"; return; }
+        await loadNotifs();
+        await ui.refreshNotifBadge();
+      } catch (e) { $("msg").textContent = e.message; }
+    };
+    tbody.appendChild(tr);
+  }
+}
+ui.onReady(async () => {
+  $("nUnreadOnly").onchange = () => loadNotifs().catch((e) => { $("msg").textContent = e.message; });
+  $("nReadAll").onclick = async () => {
+    try {
+      await ui.api("/api/v1/me/notifications/read-all", ui.jsonOpts("POST", { tenant_id: ui.ctx().tenantId }));
+      await loadNotifs();
+      await ui.refreshNotifBadge();
+      ui.toast("すべて既読にしました");
+    } catch (e) { $("msg").textContent = e.message; }
+  };
+  await loadNotifs();
+});
+`;
+
+uiRoutes.get("/app/notifications", async (c) => {
+  const prefs = await requirePrefs(c);
+  if (!prefs) return c.redirect("/auth/login", 302);
+  const locale = prefs.locale;
+  return c.html(
+    appPage(prefs, "notifications", t(locale, "notifications.title"), t(locale, "notifications.title"), NOTIF_HTML, NOTIF_SCRIPT),
   );
 });
 

@@ -1159,7 +1159,7 @@ const TIME_HTML = `
 <form id="manualForm" class="card">
 <strong id="manualTitle">手入力で追加</strong>
 <div class="form-grid" style="margin-top:.6rem">
-  <label class="full">タスク <select id="mTask"></select></label>
+  <label class="full">タスク <select id="mTask" aria-describedby="mTaskState"></select><span class="muted" id="mTaskState" role="status"></span></label>
   <label>日付 <input type="date" id="mDate" required></label>
   <label>開始 <input type="time" id="mStart" required></label>
   <label>終了 <input type="time" id="mEnd" required></label>
@@ -1176,6 +1176,9 @@ const ui = window.KosuUI;
 const $ = ui.$;
 let weekStart = null;
 let editingId = null;
+let manualPickerGeneration = 0;
+const KEEP_TASK = "__keep_current_task__";
+const CLEAR_TASK = "__clear_current_task__";
 let taskTitleById = new Map();
 let taskProjectPathById = new Map();
 
@@ -1310,7 +1313,7 @@ function startEdit(e) {
   $("mDate").value = ui.localDate(start);
   $("mStart").value = String(start.getHours()).padStart(2, "0") + ":" + String(start.getMinutes()).padStart(2, "0");
   $("mEnd").value = String(end.getHours()).padStart(2, "0") + ":" + String(end.getMinutes()).padStart(2, "0");
-  fillManualTasks().then(() => { if (e.task_id) $("mTask").value = e.task_id; });
+  void fillManualTasks(e);
   $("manualForm").scrollIntoView({ behavior: "smooth", block: "start" });
 }
 function resetManual() {
@@ -1320,18 +1323,44 @@ function resetManual() {
   $("manualCancel").style.display = "none";
   $("manualForm").reset();
   $("mDate").value = ui.todayStr();
+  void fillManualTasks();
 }
-async function fillManualTasks() {
+async function fillManualTasks(entry = null) {
+  const generation = ++manualPickerGeneration;
   const sel = $("mTask");
+  const status = $("mTaskState");
   sel.innerHTML = "";
-  for (const p of ui.projects().slice(0, 20)) {
-    const data = await ui.api(p.path + "/tasks").catch(() => ({ tasks: [] }));
-    for (const t of data.tasks) {
-      const o = document.createElement("option");
-      o.value = t.id; o.textContent = p.name + " / " + t.title;
-      sel.appendChild(o);
-    }
+  sel.disabled = true;
+  status.textContent = "タスクを読み込み中";
+  const appendOption = (value, label) => {
+    const o = document.createElement("option");
+    o.value = value; o.textContent = label;
+    sel.appendChild(o);
+  };
+  if (entry) {
+    appendOption(KEEP_TASK, entry.task_id ? "現在のタスクとの関連付けを維持" : "タスクなしのまま維持");
+    appendOption(CLEAR_TASK, "明示的にタスクとの関連付けを解除");
   }
+  const projects = ui.projects();
+  const tasks = [];
+  let unavailable = projects.length > 20;
+  for (const p of projects.slice(0, 20)) {
+    try {
+      const data = await ui.api(p.path + "/tasks");
+      for (const t of data.tasks) tasks.push({ id: t.id, label: p.name + " / " + t.title });
+    } catch {
+      unavailable = true;
+    }
+    if (generation !== manualPickerGeneration) return;
+  }
+  if (generation !== manualPickerGeneration) return;
+  if (!entry) appendOption("", "タスクを選択");
+  for (const t of tasks) appendOption(t.id, t.label);
+  sel.value = entry ? KEEP_TASK : "";
+  sel.disabled = false;
+  status.textContent = unavailable
+    ? "一部のタスクを取得できませんでした。編集時は現在の関連付けを維持できます。"
+    : entry ? "時刻のみの変更では関連付けを維持します。" : "";
 }
 ui.onReady(async () => {
   weekStart = computeWeekStart(ui.todayStr());
@@ -1370,11 +1399,13 @@ ui.onReady(async () => {
     const wasEdit = editingId;
     try {
       if (editingId) {
-        await ui.api(ui.tenantPath() + "/time-entries/" + editingId, ui.jsonOpts("PATCH", {
+        const patch = {
           started_at: started.toISOString(),
           ended_at: ended.toISOString(),
-          task_id: taskId || null,
-        }));
+        };
+        if (!$("mTask").disabled && taskId === CLEAR_TASK) patch.task_id = null;
+        else if (!$("mTask").disabled && taskId && taskId !== KEEP_TASK) patch.task_id = taskId;
+        await ui.api(ui.tenantPath() + "/time-entries/" + editingId, ui.jsonOpts("PATCH", patch));
       } else {
         const path = taskProjectPathById.get(taskId);
         if (!path) { $("msg").textContent = "タスクを選んでください"; return; }

@@ -22,23 +22,56 @@
 - D1（データベース）／ R2（添付・書き出しファイル）
 - プラグイン同梱：[plugins/](plugins/)（Codex / Claude Code / dsh 向け、MCP 接続先は `https://kosu.0g0.xyz/mcp`）
 
-## 開発
+## 開発・初回確認
+
+CI の Node.js バージョンは 26 です（`.github/workflows/ci.yml`）。
+固定された依存関係を使い、まず型チェックとテストを実行します。
 
 ```sh
-npm install
-npm run dev        # wrangler dev
-npm run typecheck  # tsc --noEmit
-npm test           # vitest run
-npm run build      # デプロイ用バンドルのドライラン生成
-npm run deploy     # wrangler deploy
+npm ci --legacy-peer-deps    # 現在のCIと同じインストール条件
+npm run typecheck
+npm test
+npm run build              # 配備用バンドルのドライラン。配備はしない
 ```
 
-## ステータス
+ローカルの D1 を初期化して画面を起動する場合：
 
-本番稼働中（v0.5.0）。フェーズ1（土台と認証）、フェーズ2（タスク・工数・
-差分同期・ガント）、フェーズ3（実務機能：ラベル・レポート・承認フロー・
-通知など）、フェーズ4（連携と MCP：MCP エンドポイント、プラグイン実体、
-Linear / GitHub Issues 自動連携、Slack 通知、iCal フィード、メールで
-タスク作成、TimeCrowd・移行インポート、テナント書き出し）まで実装済み。
-フェーズ5（拡張と運用）は今後対応します。詳細は docs/DESIGN.md の
-フェーズ計画を参照してください。
+```sh
+npm run db:migrate:local    # ローカル D1 のみ
+npm run dev
+```
+
+開発サーバーが表示するローカル URL を開きます。`/` は概要、`/health` または
+`/api/health` はサービス識別 JSON、`/app` はログインが必要な管理画面です。
+ローカル起動やヘルスチェックの成功だけでは、OIDC ログインや本番 D1/R2・外部連携の
+動作確認にはなりません。本番の認証設定やデータをローカル検証に流用しないでください。
+
+`npm run deploy` と `npm run db:migrate` は本番リソースへ作用する別工程です。
+日常の開発・テストの一括コマンドには含めません。
+
+## 実装の状況
+
+リポジトリ内では、フェーズ1〜4（土台・認証／タスク・工数・差分同期・ガント／
+実務機能／外部連携と MCP）に加え、次のフェーズの実装資料があります。
+
+| フェーズ | 実装の概要 |
+| --- | --- |
+| [5](docs/PHASE5.md) | 拡張と運用：自動化、見積もり、運用API |
+| [6](docs/PHASE6.md) | Web UI：タスク、工数、ガント、レポート、設定 |
+| [7](docs/PHASE7.md) | モダンWeb準拠・デザイン |
+| [8](docs/PHASE8.md) | クライアント性能改善 |
+| [9](docs/PHASE9.md) | オフライン対応 |
+| [10](docs/PHASE10.md) | UI/UX改善 |
+
+全体は [設計メモ](docs/DESIGN.md) を参照してください。ソース上の機能が存在することと、
+実際にログインして運用できること、現在の本番環境に反映されていることは別の確認です。
+
+### バージョンの確認
+
+現状は版の表示元が統一されていません。`package.json` のパッケージ版、
+`src/routes/ui.ts` の `APP_VERSION`（ヘルスチェック表示）、`src/routes/mcp.ts` の
+`SERVER_INFO.version`（MCP 初期化応答）を区別してください。
+
+本番で表示される版は [ヘルスチェック](https://kosu.0g0.xyz/health) で確認できますが、
+この値だけでリリースタグ、配備コミット、MCP の版を確定することはできません。
+正式なリリース・配備の記録と対応付けて確認します。

@@ -1,0 +1,74 @@
+import vm from "node:vm";
+import assert from "node:assert/strict";
+import { beforeAll, describe, it } from "vitest";
+import { FakeDb } from "./fake-db";
+import { call, setupOwner } from "./phase2-helpers";
+
+// Exercise the actual /app/time page's inline script against a minimal DOM and
+// an injected fixture API. No live network, account, or production mutation.
+let script;
+beforeAll(async () => {
+  const db = new FakeDb();
+  const owner = await setupOwner(db);
+  const res = await call(db, "/app/time", { cookie: owner.cookie });
+  assert.equal(res.status, 200);
+  const html = await res.text();
+  const scripts = [...html.matchAll(/<script[^>]*>([\s\S]*?)<\/script>/g)].map(m => m[1]);
+  script = scripts.find(code => code.includes("function computeWeekStart"));
+  assert.ok(script, "time-page script must be present");
+});
+const projectList=Array.from({length:21},(_,i)=>({id:'p'+(i+1),path:'/projects/p'+(i+1),name:'P'+(i+1)}));
+class El {
+ constructor(tag='div'){this.tag=tag;this.children=[];this._value='';this.style={};this.disabled=false;this.textContent='';}
+ set innerHTML(x){this.children=[];this._value=''}get innerHTML(){return ''}
+ set value(x){this._value=this.tag==='select'&&!this.children.some(c=>c.value===x)?'':x}get value(){return this._value}
+ appendChild(x){this.children.push(x);if(this.tag==='select'&&this.children.length===1)this._value=x.value;return x}
+ append(...x){x.forEach(y=>this.appendChild(y))}
+ reset(){}scrollIntoView(){}
+}
+const setup=async({fail=false}={})=>{
+ const els=new Map(),projectTasks=new Map(projectList.map((p,i)=>[p.path,i===0?[{id:'task-a',title:'A'}]:i===20?[{id:'task-z',title:'Z'}]:[]]));
+ const $=id=>{if(!els.has(id))els.set(id,new El(['mTask','tProject','tTask'].includes(id)?'select':'div'));return els.get(id)};
+ let init, writes=[],failed=false,blocked=null;
+ const ui={$,
+  projects:()=>projectList,
+  currentProject:()=>projectList[0],
+  tenantPath:()=>'/tenants/demo',
+  addDays:(s,n)=>new Date(new Date(s+'T00:00:00Z').getTime()+n*86400000).toISOString().slice(0,10),
+  todayStr:()=> '2026-12-24',localDate:d=>d.toISOString().slice(0,10),fmtHM:()=>'',fmtHMS:()=>'',toast:()=>{},refreshTimerChip:async()=>{},
+  fillSelect(sel,arr,val,label){sel.innerHTML='';for(const x of arr){let o=new El('option');o.value=val(x);o.textContent=label(x);sel.appendChild(o)}},
+  jsonOpts:(method,body)=>({method,body}),onReady:f=>init=f,
+  api:async(path,opts)=>{if(opts?.method){writes.push({path,method:opts.method,body:JSON.parse(JSON.stringify(opts.body??{}))});return {}}
+   if(path.includes('/time-entries?'))return {entries:[]}
+   if(path.endsWith('/tasks')){if(blocked&&path==='/projects/p1/tasks'){const waiter=blocked;blocked=null;await waiter;}if(failed&&path==='/projects/p1/tasks')throw Error('fixture fetch failed');return {tasks:projectTasks.get(path.slice(0,-6))??[]}}
+   throw Error('unexpected fixture route '+path);
+  }
+ };
+ const ctx=vm.createContext({window:{KosuUI:ui},document:{createElement:t=>new El(t),getElementById:$},KOSU_WEEK_START_DOW:1,Date,Map,console,confirm:()=>false},{codeGeneration:{strings:false,wasm:false}});
+ vm.runInContext(script,ctx);
+ await init();
+ const evalIn=s=>vm.runInContext(s,ctx);
+ const startEdit=async(taskId)=>{ctx.entry={id:'entry-1',task_id:taskId,started_at:'2026-12-24T09:00:00Z',ended_at:'2026-12-24T10:00:00Z'};evalIn('startEdit(entry)');await new Promise(r=>setImmediate(r));};
+ const submit=async()=>{if(!$('mDate').value)$('mDate').value='2026-12-24';$('mStart').value='09:00';$('mEnd').value='10:30';await $('manualForm').onsubmit({preventDefault(){}});return writes.at(-1)};
+ return {$,writes,startEdit,submit,evalIn,projectTasks,setFail:x=>failed=x,blockNext:()=>{let release;blocked=new Promise(r=>release=r);return release}};
+};
+const tests=[
+ ['unknown association remains untouched on time-only edit',async()=>{let x=await setup();await x.startEdit('task-missing');let r=await x.submit();assert.equal(r.method,'PATCH');assert.equal(Object.hasOwn(r.body,'task_id'),false)}],
+ ['unlinked entry does not silently attach first task',async()=>{let x=await setup();await x.startEdit(null);let r=await x.submit();assert.equal(r.method,'PATCH');assert.equal(Object.hasOwn(r.body,'task_id'),false)}],
+ ['known association time-only edit omits task mutation',async()=>{let x=await setup();await x.startEdit('task-a');let r=await x.submit();assert.equal(Object.hasOwn(r.body,'task_id'),false)}],
+ ['time edit can explicitly select another known task',async()=>{let x=await setup();x.projectTasks.set('/projects/p1',[{id:'task-a',title:'A'},{id:'task-b',title:'B'}]);await x.startEdit('task-a');x.$('mTask').value='task-b';let r=await x.submit();assert.equal(r.body.task_id,'task-b')}],
+ ['explicit detach remains distinct from preserving',async()=>{let x=await setup();await x.startEdit('task-a');let op=x.$('mTask').children.find(a=>a.textContent.includes('解除'));assert.ok(op,'missing explicit detach choice');x.$('mTask').value=op.value;let r=await x.submit();assert.equal(r.body.task_id,null)}],
+ ['task created after initial index is routed by current select generation',async()=>{let x=await setup();x.projectTasks.set('/projects/p1',[{id:'new-task',title:'New'}]);await x.evalIn('fillManualTasks()');x.$('mTask').value='new-task';let r=await x.submit();assert.equal(r?.path,'/projects/p1/tasks/new-task/time-entries')}],
+ ['fetch failure does not create an entry using stale selection',async()=>{let x=await setup();x.setFail(true);await x.evalIn('fillManualTasks()');x.$('mTask').value='task-a';await x.submit();assert.equal(x.writes.length,0)}],
+ ['new entry requires explicit selection',async()=>{let x=await setup();await x.submit();assert.equal(x.writes.length,0)}],
+ ['project beyond first 20 keeps original association',async()=>{let x=await setup();await x.startEdit('task-z');let r=await x.submit();assert.equal(Object.hasOwn(r.body,'task_id'),false)}],
+ ['new entry may select a task from project 21',async()=>{let x=await setup();x.$('mTask').value='task-z';let r=await x.submit();assert.equal(r?.path,'/projects/p21/tasks/task-z/time-entries')}],
+ ['submit during a pending task load cannot write',async()=>{let x=await setup();let release=x.blockNext();const loading=x.evalIn('fillManualTasks()');await new Promise(r=>setImmediate(r));await x.submit();assert.equal(x.writes.length,0);release();await loading;}],
+ ['cancelled load must not change current edit association',async()=>{let x=await setup();let release=x.blockNext();const loading=x.evalIn('fillManualTasks()');await new Promise(r=>setImmediate(r));await x.startEdit('task-a');release();await loading;await x.submit();let r=x.writes.at(-1);assert.equal(r.method,'PATCH');assert.equal(Object.hasOwn(r.body,'task_id'),false)}],
+ ['fetch failure still permits time only PATCH without changing association',async()=>{let x=await setup();x.setFail(true);await x.startEdit('task-missing');let r=await x.submit();assert.equal(r.method,'PATCH');assert.equal(Object.hasOwn(r.body,'task_id'),false)}],
+ ['retry after a partial failure enables explicit new recording',async()=>{let x=await setup();x.setFail(true);await x.evalIn('fillManualTasks()');x.setFail(false);assert.equal(typeof x.$('manualRefresh').onclick,'function');await x.$('manualRefresh').onclick();x.$('mTask').value='task-a';let r=await x.submit();assert.equal(r?.path,'/projects/p1/tasks/task-a/time-entries')}],
+];
+
+describe("manual time-entry association", () => {
+  for (const [name, test] of tests) it(name, test);
+});

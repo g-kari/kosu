@@ -29,7 +29,13 @@ class El {
 const setup=async({fail=false}={})=>{
  const els=new Map(),projectTasks=new Map(projectList.map((p,i)=>[p.path,i===0?[{id:'task-a',title:'A'}]:i===20?[{id:'task-z',title:'Z'}]:[]]));
  const $=id=>{if(!els.has(id))els.set(id,new El(['mTask','tProject','tTask'].includes(id)?'select':'div'));return els.get(id)};
- let init, writes=[],failed=false,blocked=null;
+ let init, writes=[],failed=false,blocked=null,blockAll=null,activeReads=0,peakReads=0;
+ const waitFor=(waiter,signal)=>new Promise((resolve,reject)=>{
+  const abort=()=>reject(new Error('fixture aborted'));
+  if(signal?.aborted){abort();return}
+  signal?.addEventListener('abort',abort,{once:true});
+  waiter.then(resolve,reject).finally(()=>signal?.removeEventListener('abort',abort));
+ });
  const ui={$,
   projects:()=>projectList,
   currentProject:()=>projectList[0],
@@ -40,17 +46,29 @@ const setup=async({fail=false}={})=>{
   jsonOpts:(method,body)=>({method,body}),onReady:f=>init=f,
   api:async(path,opts)=>{if(opts?.method){writes.push({path,method:opts.method,body:JSON.parse(JSON.stringify(opts.body??{}))});return {}}
    if(path.includes('/time-entries?'))return {entries:[]}
-   if(path.endsWith('/tasks')){if(blocked&&path==='/projects/p1/tasks'){const waiter=blocked;blocked=null;await waiter;}if(failed&&path==='/projects/p1/tasks')throw Error('fixture fetch failed');return {tasks:projectTasks.get(path.slice(0,-6))??[]}}
+   if(path.endsWith('/tasks')){
+    activeReads++;peakReads=Math.max(peakReads,activeReads);
+    try {
+     if(blockAll)await waitFor(blockAll,opts?.signal);
+     else if(blocked&&path==='/projects/p1/tasks'){const waiter=blocked;blocked=null;await waitFor(waiter,opts?.signal);}
+     if(failed&&path==='/projects/p1/tasks')throw Error('fixture fetch failed');
+     return {tasks:projectTasks.get(path.slice(0,-6))??[]};
+    }finally{activeReads--}
+   }
    throw Error('unexpected fixture route '+path);
   }
  };
- const ctx=vm.createContext({window:{KosuUI:ui},document:{createElement:t=>new El(t),getElementById:$},KOSU_WEEK_START_DOW:1,Date,Map,console,confirm:()=>false},{codeGeneration:{strings:false,wasm:false}});
+ const ctx=vm.createContext({window:{KosuUI:ui},document:{createElement:t=>new El(t),getElementById:$},KOSU_WEEK_START_DOW:1,Date,Map,AbortController,console,confirm:()=>false},{codeGeneration:{strings:false,wasm:false}});
  vm.runInContext(script,ctx);
  await init();
  const evalIn=s=>vm.runInContext(s,ctx);
  const startEdit=async(taskId)=>{ctx.entry={id:'entry-1',task_id:taskId,started_at:'2026-12-24T09:00:00Z',ended_at:'2026-12-24T10:00:00Z'};evalIn('startEdit(entry)');await new Promise(r=>setImmediate(r));};
  const submit=async()=>{if(!$('mDate').value)$('mDate').value='2026-12-24';$('mStart').value='09:00';$('mEnd').value='10:30';await $('manualForm').onsubmit({preventDefault(){}});return writes.at(-1)};
- return {$,writes,startEdit,submit,evalIn,projectTasks,setFail:x=>failed=x,blockNext:()=>{let release;blocked=new Promise(r=>release=r);return release}};
+ return {$,writes,startEdit,submit,evalIn,projectTasks,setFail:x=>failed=x,
+  activeReads:()=>activeReads,peakReads:()=>peakReads,
+  blockNext:()=>{let release;blocked=new Promise(r=>release=r);return release},
+  blockAllReads:()=>{let release;peakReads=activeReads;blockAll=new Promise(r=>release=r);return ()=>{blockAll=null;release()}}
+ };
 };
 const tests=[
  ['unknown association remains untouched on time-only edit',async()=>{let x=await setup();await x.startEdit('task-missing');let r=await x.submit();assert.equal(r.method,'PATCH');assert.equal(Object.hasOwn(r.body,'task_id'),false)}],
@@ -63,7 +81,12 @@ const tests=[
  ['new entry requires explicit selection',async()=>{let x=await setup();await x.submit();assert.equal(x.writes.length,0)}],
  ['project beyond first 20 keeps original association',async()=>{let x=await setup();await x.startEdit('task-z');let r=await x.submit();assert.equal(Object.hasOwn(r.body,'task_id'),false)}],
  ['new entry may select a task from project 21',async()=>{let x=await setup();x.$('mTask').value='task-z';let r=await x.submit();assert.equal(r?.path,'/projects/p21/tasks/task-z/time-entries')}],
- ['submit during a pending task load cannot write',async()=>{let x=await setup();let release=x.blockNext();const loading=x.evalIn('fillManualTasks()');await new Promise(r=>setImmediate(r));await x.submit();assert.equal(x.writes.length,0);release();await loading;}],
+ ['new entry during a pending task load cannot write',async()=>{let x=await setup();let release=x.blockNext();const loading=x.evalIn('fillManualTasks()');try{await new Promise(r=>setImmediate(r));await x.submit();assert.equal(x.writes.length,0)}finally{release();await loading}}],
+ ['time-only editing saves while unrelated task reads remain pending',async()=>{let x=await setup();let release=x.blockNext();try{await x.startEdit('task-a');assert.equal(x.activeReads(),1);const disabled=x.$('manualSubmit').disabled;const r=await x.submit();assert.equal(disabled,false);assert.equal(x.writes.length,1);assert.equal(r.method,'PATCH');assert.equal(Object.hasOwn(r.body,'task_id'),false)}finally{release()}}],
+ ['time-only save finishes while task reads remain pending',async()=>{let x=await setup();let release=x.blockAllReads();let submission;try{await x.startEdit('task-a');submission=x.submit();const completed=await Promise.race([submission.then(()=>true),new Promise(r=>setImmediate(()=>r(false)))]);assert.equal(x.writes.length,1);assert.equal(completed,true);assert.equal(Object.hasOwn(x.writes[0].body,'task_id'),false)}finally{release();await submission}}],
+ ['explicit detach is rejected while the list is pending',async()=>{let x=await setup();let release=x.blockNext();try{await x.startEdit('task-a');const detach=x.$('mTask').children.find(a=>a.textContent.includes('解除'));x.$('mTask').value=detach.value;await x.submit();assert.equal(x.writes.length,0)}finally{release()}}],
+ ['repeated refresh cannot add task reads while the manual list is pending',async()=>{let x=await setup();let release=x.blockAllReads();const loading=x.evalIn('fillManualTasks()');let pending=[];try{await new Promise(r=>setImmediate(r));assert.equal(x.activeReads(),4);pending=[x.$('manualRefresh').onclick(),x.$('manualRefresh').onclick()];await new Promise(r=>setImmediate(r));assert.equal(x.$('manualRefresh').disabled,true);assert.equal(x.activeReads(),4);assert.equal(x.peakReads(),4)}finally{release();await Promise.all([loading,...pending])}assert.equal(x.$('manualRefresh').disabled,false)}],
+ ['changing the edited entry cancels the superseded manual-list reads',async()=>{let x=await setup();let release=x.blockAllReads();try{await x.startEdit('task-a');assert.equal(x.activeReads(),4);await x.startEdit('task-z');assert.equal(x.activeReads(),4);assert.equal(x.$('mTask').disabled,true)}finally{release();await new Promise(r=>setImmediate(r))}assert.equal(x.$('mTask').disabled,false);assert.equal(x.$('mTask').value,'')}],
  ['cancelled load must not change current edit association',async()=>{let x=await setup();let release=x.blockNext();const loading=x.evalIn('fillManualTasks()');await new Promise(r=>setImmediate(r));await x.startEdit('task-a');release();await loading;await x.submit();let r=x.writes.at(-1);assert.equal(r.method,'PATCH');assert.equal(Object.hasOwn(r.body,'task_id'),false)}],
  ['fetch failure still permits time only PATCH without changing association',async()=>{let x=await setup();x.setFail(true);await x.startEdit('task-missing');let r=await x.submit();assert.equal(r.method,'PATCH');assert.equal(Object.hasOwn(r.body,'task_id'),false)}],
  ['retry after a partial failure enables explicit new recording',async()=>{let x=await setup();x.setFail(true);await x.evalIn('fillManualTasks()');x.setFail(false);assert.equal(typeof x.$('manualRefresh').onclick,'function');await x.$('manualRefresh').onclick();x.$('mTask').value='task-a';let r=await x.submit();assert.equal(r?.path,'/projects/p1/tasks/task-a/time-entries')}],

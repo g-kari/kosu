@@ -1352,12 +1352,14 @@ function followManualStartDate() {
 }
 function updateManualControls() {
   // An existing record can always save times without changing its association.
-  const keepingAssociation = editingId !== null && $("mTask").value === "";
-  $("manualSubmit").disabled = manualSaving || (!manualListReady && !keepingAssociation);
+  const taskId = $("mTask").value;
+  const keepingAssociation = editingId !== null && taskId === "";
+  const unavailableSelection = taskId !== "" && taskId !== manualDetachValue && !manualTaskPaths.has(taskId);
+  $("manualSubmit").disabled = manualSaving || (!manualListReady && !keepingAssociation) || unavailableSelection;
   $("manualRefresh").disabled = manualSaving || manualLoadController !== null;
   $("manualRefresh").textContent = manualLoadController ? "タスク一覧を取得中…" : "タスク一覧を再取得";
 }
-async function fillManualTasks() {
+async function fillManualTasks(preserveSelection = false) {
   const generation = ++manualGeneration;
   // Editing another record or resetting the form supersedes the previous
   // manual list. Abort its reads, never writes or the timer/list refreshes.
@@ -1370,17 +1372,23 @@ async function fillManualTasks() {
   manualListComplete = false;
   manualTaskPaths = new Map();
   sel.disabled = true;
-  sel.innerHTML = "";
-  const first = document.createElement("option");
-  first.value = "";
-  first.textContent = isEdit ? "現在の関連付けを変更しない" : "タスクを選択してください";
-  sel.appendChild(first);
-  if (isEdit) {
-    const detach = document.createElement("option");
-    detach.value = manualDetachValue;
-    detach.textContent = "関連付けを解除する";
-    sel.appendChild(detach);
-  }
+  // Only an explicit refresh retains the current draft selection. Editing
+  // another record or resetting the form must not carry it across records.
+  const selected = preserveSelection ? sel.value : "";
+  const addOption = (value, label) => {
+    const option = document.createElement("option");
+    option.value = value;
+    option.textContent = label;
+    sel.appendChild(option);
+  };
+  const resetOptions = () => {
+    sel.innerHTML = "";
+    addOption("", isEdit ? "現在の関連付けを変更しない" : "タスクを選択してください");
+    if (isEdit) addOption(manualDetachValue, "関連付けを解除する");
+  };
+  resetOptions();
+  if (selected && selected !== manualDetachValue) addOption(selected, "選択したタスクを確認中…");
+  sel.value = selected;
   updateManualControls();
   const paths = new Map();
   const entries = [];
@@ -1410,11 +1418,14 @@ async function fillManualTasks() {
     }
   }
   if (generation !== manualGeneration) return;
-  for (const t of entries) {
-    const o = document.createElement("option");
-    o.value = t.id; o.textContent = t.title;
-    sel.appendChild(o);
+  resetOptions();
+  for (const t of entries) addOption(t.id, t.title);
+  if (selected && selected !== manualDetachValue && !paths.has(selected)) {
+    // Keep the draft visibly unresolved, not silently changed to "keep".
+    // Never reuse a stale project route for a save.
+    addOption(selected, "選択したタスクが見つかりません。選択し直してください");
   }
+  sel.value = selected;
   manualTaskPaths = paths;
   manualListComplete = complete;
   manualListReady = true;
@@ -1454,7 +1465,8 @@ ui.onReady(async () => {
   setManualDatesToday();
   $("mDate").onchange = followManualStartDate;
   $("manualCancel").onclick = () => { if (!manualSaving) resetManual(); };
-  $("manualRefresh").onclick = async () => { if (!manualSaving && !manualLoadController) await fillManualTasks(); };
+  $("mTask").onchange = updateManualControls;
+  $("manualRefresh").onclick = async () => { if (!manualSaving && !manualLoadController) await fillManualTasks(true); };
   $("manualForm").onsubmit = async (ev) => {
     ev.preventDefault();
     const taskId = $("mTask").value;

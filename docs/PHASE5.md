@@ -65,6 +65,8 @@
 
 range.kind は `last_days`（days）/ `this_month` / `last_month` /
 `custom`（from/to）。schedule は `off` / `daily` / `weekly` / `monthly`。
+`monthly` は実行時点を起点とした翌暦月の同じ UTC 日時（その日がない月は末日）
+です。恒久的な月末固定ではなく、次回の計算もその実行時点を基準とします。
 Cron が期限の来た定義を実行し、作成者へアプリ内通知と Webhook で
 知らせます（メール配信はありません）。
 

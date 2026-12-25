@@ -75,3 +75,33 @@ npm run dev
 本番で表示される版は [ヘルスチェック](https://kosu.0g0.xyz/health) で確認できますが、
 この値だけでリリースタグ、配備コミット、MCP の版を確定することはできません。
 正式なリリース・配備の記録と対応付けて確認します。
+
+#### 読み取りだけで実配備を照合する
+
+依存関係のインストール後、ローカルのコミットとパッケージ版は次のコマンドで
+確認できます。ヘルスチェックはログイン不要の公開エンドポイントです。
+
+```sh
+git rev-parse HEAD
+npm pkg get version
+curl --fail --silent --show-error https://kosu.0g0.xyz/health
+```
+
+Cloudflare Workers の読み取り権限をすでに持つ運用担当者は、実際にトラフィックを
+受ける Worker のバージョンと配分を確認できます。
+
+```sh
+npx wrangler deployments status --name kosu
+npx wrangler deployments list --name kosu
+# 下記の VERSION_ID は上の結果の実 ID に置き換える
+npx wrangler versions view VERSION_ID --name kosu
+```
+
+配備された全バージョンの ID・配分・作成日時を記録し、CI の配備記録や
+[Workers Builds API の対応情報](https://developers.cloudflare.com/workers/ci-cd/builds/api-reference/#find-the-commit-for-a-deployed-version)
+にコミットがあれば照合します。段階配備ではヘルスチェック1回だけで全配分を
+確認できません。単に GitHub の最新コミットや CI が成功したという理由で、
+そのコミットが配備済みとは判断しないでください。対応記録がなければコミットは未確認とします。
+
+これらは読み取り確認であり、配備・ロールバック・DB マイグレーションを行うものではありません。
+本番環境でのログイン、MCP 初期化、D1/R2 および外部連携の受け入れは別工程です。

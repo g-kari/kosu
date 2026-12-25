@@ -60,8 +60,8 @@ describe("task duplication retains active internal dependencies", () => {
     await f.depend(b, a);
     await f.depend(nested, b);
     await f.depend(root, nested);
-    await f.depend(a, outside);
-    await f.depend(outside, b);
+    await f.depend(nested, outside);
+    await f.depend(outside, a);
     const removed = await f.depend(nested, a);
     const dropped = await call(f.db, `${f.h.projectPath}/dependencies/${removed.id}`, {
       method: "DELETE",

@@ -9,7 +9,7 @@
  * distinguish cost from billing rates in this phase.
  *
  * Member grouping adds an expectation baseline: workdays in the range
- * (tenant calendar) minus the member's leave days, times 8 hours.
+ * (tenant calendar) minus the member's leave days on those workdays, times 8 hours.
  */
 import { nowIso } from "./accounts";
 import { badRequest, notFound } from "./errors";
@@ -438,9 +438,9 @@ export async function buildTimeReport(
     const settings = await getTenantSettings(env, input.tenantId);
     const overrides = await listCalendarOverrides(env, input.tenantId);
     const days = dateRange(input.from, input.to);
-    const workdays = days.filter((d) =>
-      isWorkday(d, settings.weekly_workdays, overrides),
-    ).length;
+    const workdays = new Set(
+      days.filter((d) => isWorkday(d, settings.weekly_workdays, overrides)),
+    );
     for (const group of groupList) {
       const leave = await listLeave(
         env,
@@ -449,8 +449,10 @@ export async function buildTimeReport(
         input.to,
         group.key,
       );
-      const leaveDays = new Set(leave.map((l) => l.date)).size;
-      group.expected_seconds = Math.max(0, workdays - leaveDays) * 8 * 3600;
+      const leaveDays = new Set(
+        leave.map((l) => l.date).filter((date) => workdays.has(date)),
+      ).size;
+      group.expected_seconds = Math.max(0, workdays.size - leaveDays) * 8 * 3600;
     }
   }
 

@@ -2,7 +2,7 @@ import vm from "node:vm";
 import assert from "node:assert/strict";
 import { beforeAll, describe, it } from "vitest";
 import { FakeDb } from "./fake-db";
-import { call, setupOwner } from "./phase2-helpers";
+import { buildHierarchy, call, setupOwner } from "./phase2-helpers";
 
 // Exercise the actual /app/time page's inline script against a minimal DOM and
 // an injected fixture API. No live network, account, or production mutation.
@@ -41,7 +41,7 @@ const setup=async({fail=false}={})=>{
   currentProject:()=>projectList[0],
   tenantPath:()=>'/tenants/demo',
   addDays:(s,n)=>new Date(new Date(s+'T00:00:00Z').getTime()+n*86400000).toISOString().slice(0,10),
-  todayStr:()=> '2026-12-24',localDate:d=>d.toISOString().slice(0,10),fmtHM:()=>'',fmtHMS:()=>'',toast:()=>{},refreshTimerChip:async()=>{},
+  todayStr:()=> '2026-12-24',localDate:d=>[d.getFullYear(),String(d.getMonth()+1).padStart(2,'0'),String(d.getDate()).padStart(2,'0')].join('-'),fmtHM:()=>'',fmtHMS:()=>'',toast:()=>{},refreshTimerChip:async()=>{},
   fillSelect(sel,arr,val,label){sel.innerHTML='';for(const x of arr){let o=new El('option');o.value=val(x);o.textContent=label(x);sel.appendChild(o)}},
   jsonOpts:(method,body)=>({method,body}),onReady:f=>init=f,
   api:async(path,opts)=>{if(opts?.method){writes.push({path,method:opts.method,body:JSON.parse(JSON.stringify(opts.body??{}))});return {}}
@@ -62,15 +62,31 @@ const setup=async({fail=false}={})=>{
  vm.runInContext(script,ctx);
  await init();
  const evalIn=s=>vm.runInContext(s,ctx);
- const startEdit=async(taskId)=>{ctx.entry={id:'entry-1',task_id:taskId,started_at:'2026-12-24T09:00:00Z',ended_at:'2026-12-24T10:00:00Z'};evalIn('startEdit(entry)');await new Promise(r=>setImmediate(r));};
- const submit=async()=>{if(!$('mDate').value)$('mDate').value='2026-12-24';$('mStart').value='09:00';$('mEnd').value='10:30';await $('manualForm').onsubmit({preventDefault(){}});return writes.at(-1)};
- return {$,writes,startEdit,submit,evalIn,projectTasks,setFail:x=>failed=x,
+ const startEdit=async(taskId,times={})=>{ctx.entry={id:'entry-1',task_id:taskId,started_at:'2026-12-24T09:00:00Z',ended_at:'2026-12-24T10:00:00Z',...times};evalIn('startEdit(entry)');await new Promise(r=>setImmediate(r));};
+ const submitCurrent=async()=>{await $('manualForm').onsubmit({preventDefault(){}});return writes.at(-1)};
+ const submit=async()=>{if(!$('mDate').value)$('mDate').value='2026-12-24';$('mStart').value='09:00';$('mEnd').value='10:30';return submitCurrent()};
+ return {$,writes,startEdit,submit,submitCurrent,evalIn,projectTasks,setFail:x=>failed=x,
   activeReads:()=>activeReads,peakReads:()=>peakReads,
   blockNext:()=>{let release;blocked=new Promise(r=>release=r);return release},
   blockAllReads:()=>{let release;peakReads=activeReads;blockAll=new Promise(r=>release=r);return ()=>{blockAll=null;release()}}
  };
 };
+const localTime=(day,h,m,s=0)=>new Date(2026,11,day,h,m,s).toISOString();
 const tests=[
+ ['task-only reassignment preserves exact same-day timestamps',async()=>{let x=await setup();x.projectTasks.set('/projects/p1',[{id:'task-a',title:'A'},{id:'task-b',title:'B'}]);await x.startEdit('task-a',{started_at:localTime(24,10,15,47),ended_at:localTime(24,11,10,12)});x.$('mTask').value='task-b';let r=await x.submitCurrent();assert.equal(x.writes.length,1);assert.deepEqual(r.body,{task_id:'task-b'})}],
+ ['task-only reassignment of an overnight entry does not reject or change time',async()=>{let x=await setup();x.projectTasks.set('/projects/p1',[{id:'task-a',title:'A'},{id:'task-b',title:'B'}]);await x.startEdit('task-a',{started_at:localTime(24,23,50,18),ended_at:localTime(25,0,10,49)});x.$('mTask').value='task-b';let r=await x.submitCurrent();assert.equal(x.writes.length,1);assert.deepEqual(r.body,{task_id:'task-b'})}],
+ ['detach an overnight record without changing either timestamp',async()=>{let x=await setup();await x.startEdit('task-a',{started_at:localTime(24,23,50,18),ended_at:localTime(25,0,10,49)});x.$('mTask').value=x.$('mTask').children.find(a=>a.textContent.includes('解除')).value;let r=await x.submitCurrent();assert.equal(x.writes.length,1);assert.deepEqual(r.body,{task_id:null})}],
+ ['detach a second-precision same-day record without changing time',async()=>{let x=await setup();await x.startEdit('task-a',{started_at:localTime(24,10,15,47),ended_at:localTime(24,11,10,12)});x.$('mTask').value=x.$('mTask').children.find(a=>a.textContent.includes('解除')).value;let r=await x.submitCurrent();assert.equal(x.writes.length,1);assert.deepEqual(r.body,{task_id:null})}],
+ ['an unchanged edit does not PATCH or round timestamps',async()=>{let x=await setup();await x.startEdit('task-a',{started_at:localTime(24,10,15,47),ended_at:localTime(24,11,10,12)});await x.submitCurrent();assert.equal(x.writes.length,0)}],
+
+ ['changing only the end time keeps the exact original start and task',async()=>{let x=await setup();await x.startEdit('task-a',{started_at:localTime(24,10,15,47),ended_at:localTime(24,11,10,12)});x.$('mEnd').value='11:25';let r=await x.submitCurrent();assert.equal(x.writes.length,1);assert.deepEqual(r.body,{ended_at:localTime(24,11,25)})}],
+ ['changing only the start time keeps the exact original end and task',async()=>{let x=await setup();await x.startEdit('task-a',{started_at:localTime(24,10,15,47),ended_at:localTime(24,11,10,12)});x.$('mStart').value='10:20';let r=await x.submitCurrent();assert.equal(x.writes.length,1);assert.deepEqual(r.body,{started_at:localTime(24,10,20)})}],
+ ['changing the date of a same-day entry moves both endpoints',async()=>{let x=await setup();await x.startEdit('task-a',{started_at:localTime(24,10,15,47),ended_at:localTime(24,11,10,12)});x.$('mDate').value='2026-12-25';x.$('mDate').onchange?.();let r=await x.submitCurrent();assert.equal(x.writes.length,1);assert.deepEqual(r.body,{started_at:localTime(25,10,15,47),ended_at:localTime(25,11,10,12)})}],
+ ['overnight form exposes the actual end date and allows changing only end time',async()=>{let x=await setup();await x.startEdit('task-a',{started_at:localTime(24,23,50,18),ended_at:localTime(25,0,10,49)});assert.equal(x.$('mEndDate').value,'2026-12-25');x.$('mEnd').value='00:30';let r=await x.submitCurrent();assert.equal(x.writes.length,1);assert.deepEqual(r.body,{ended_at:localTime(25,0,30)})}],
+ ['changing only the overnight start time keeps the exact end',async()=>{let x=await setup();await x.startEdit('task-a',{started_at:localTime(24,23,50,18),ended_at:localTime(25,0,10,49)});x.$('mStart').value='23:45';let r=await x.submitCurrent();assert.deepEqual(r.body,{started_at:localTime(24,23,45)})}],
+ ['an explicitly selected end date can create an overnight record',async()=>{let x=await setup();x.$('mTask').value='task-a';x.$('mDate').value='2026-12-24';x.$('mStart').value='23:50';x.$('mEndDate').value='2026-12-25';x.$('mEnd').value='00:10';let r=await x.submitCurrent();assert.equal(r.method,'POST');assert.deepEqual(r.body,{started_at:localTime(24,23,50),ended_at:localTime(25,0,10)})}],
+ ['an earlier same-day end time is not guessed to mean tomorrow',async()=>{let x=await setup();x.$('mTask').value='task-a';x.$('mDate').value='2026-12-24';x.$('mStart').value='23:50';x.$('mEndDate').value='2026-12-24';x.$('mEnd').value='00:10';await x.submitCurrent();assert.equal(x.writes.length,0);assert.match(x.$('msg').textContent,/終了は開始より後/)}],
+ ['new entry default end date follows a changed start date, but an explicit distinct end date does not',async()=>{let x=await setup();assert.equal(x.$('mEndDate').value,'2026-12-24');x.$('mDate').value='2026-12-23';x.$('mDate').onchange?.();assert.equal(x.$('mEndDate').value,'2026-12-23');x.$('mEndDate').value='2026-12-25';x.$('mDate').value='2026-12-24';x.$('mDate').onchange?.();assert.equal(x.$('mEndDate').value,'2026-12-25')}],
  ['unknown association remains untouched on time-only edit',async()=>{let x=await setup();await x.startEdit('task-missing');let r=await x.submit();assert.equal(r.method,'PATCH');assert.equal(Object.hasOwn(r.body,'task_id'),false)}],
  ['unlinked entry does not silently attach first task',async()=>{let x=await setup();await x.startEdit(null);let r=await x.submit();assert.equal(r.method,'PATCH');assert.equal(Object.hasOwn(r.body,'task_id'),false)}],
  ['known association time-only edit omits task mutation',async()=>{let x=await setup();await x.startEdit('task-a');let r=await x.submit();assert.equal(Object.hasOwn(r.body,'task_id'),false)}],
@@ -91,6 +107,60 @@ const tests=[
  ['fetch failure still permits time only PATCH without changing association',async()=>{let x=await setup();x.setFail(true);await x.startEdit('task-missing');let r=await x.submit();assert.equal(r.method,'PATCH');assert.equal(Object.hasOwn(r.body,'task_id'),false)}],
  ['retry after a partial failure enables explicit new recording',async()=>{let x=await setup();x.setFail(true);await x.evalIn('fillManualTasks()');x.setFail(false);assert.equal(typeof x.$('manualRefresh').onclick,'function');await x.$('manualRefresh').onclick();x.$('mTask').value='task-a';let r=await x.submit();assert.equal(r?.path,'/projects/p1/tasks/task-a/time-entries')}],
 ];
+
+describe("manual association-only PATCH through the actual API", () => {
+  for (const [label, started, ended] of [
+    ["same-day seconds", localTime(24,10,15,47), localTime(24,11,10,12)],
+    ["overnight seconds", localTime(24,23,50,18), localTime(25,0,10,49)],
+  ]) it(label, async () => {
+    const db = new FakeDb();
+    const owner = await setupOwner(db);
+    const h = await buildHierarchy(db, owner.cookie);
+    const createTask = async title => {
+      const res = await call(db, h.projectPath + "/tasks", {method:"POST",cookie:owner.cookie,body:{title}});
+      assert.equal(res.status,201);
+      return (await res.json()).task.id;
+    };
+    const a = await createTask("A");
+    const b = await createTask("B");
+    const created = await call(db, h.projectPath + "/tasks/" + a + "/time-entries", {
+      method:"POST",cookie:owner.cookie,body:{started_at:started,ended_at:ended},
+    });
+    assert.equal(created.status,201);
+    const original = (await created.json()).entry;
+    const assertSameTimes = entry => {
+      assert.equal(entry.started_at,original.started_at);
+      assert.equal(entry.ended_at,original.ended_at);
+      assert.equal(entry.duration_seconds,original.duration_seconds);
+    };
+    const reassign = await setup();
+    reassign.projectTasks.set("/projects/p1", [{id:a,title:"A"},{id:b,title:"B"}]);
+    await reassign.startEdit(a,{started_at:started,ended_at:ended});
+    reassign.$("mTask").value=b;
+    const reassignment=(await reassign.submitCurrent()).body;
+    assert.deepEqual(reassignment,{task_id:b});
+    const patch=async body=>{
+      const res=await call(db,h.tenantPath+"/time-entries/"+original.id,{method:"PATCH",cookie:owner.cookie,body});
+      assert.equal(res.status,200);
+      return (await res.json()).entry;
+    };
+    const moved=await patch(reassignment);
+    assert.equal(moved.task_id,b);
+    assertSameTimes(moved);
+    const detach=await setup();
+    detach.projectTasks.set("/projects/p1", [{id:a,title:"A"},{id:b,title:"B"}]);
+    await detach.startEdit(b,{started_at:started,ended_at:ended});
+    detach.$("mTask").value=detach.$("mTask").children.find(x=>x.textContent.includes("解除")).value;
+    const detachment=(await detach.submitCurrent()).body;
+    assert.deepEqual(detachment,{task_id:null});
+    const removed=await patch(detachment);
+    assert.equal(removed.task_id,null);
+    assertSameTimes(removed);
+    const stored=db.rows("time_entries").find(x=>x.id===original.id);
+    assertSameTimes(stored);
+    assert.equal(stored.task_id,null);
+  });
+});
 
 describe("manual time-entry association", () => {
   for (const [name, test] of tests) it(name, test);

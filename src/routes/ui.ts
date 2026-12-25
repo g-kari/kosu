@@ -1160,14 +1160,15 @@ const TIME_HTML = `
 <strong id="manualTitle">手入力で追加</strong>
 <div class="form-grid" style="margin-top:.6rem">
   <label class="full">タスク <select id="mTask"></select></label>
-  <label>日付 <input type="date" id="mDate" required></label>
-  <label>開始 <input type="time" id="mStart" required></label>
-  <label>終了 <input type="time" id="mEnd" required></label>
+  <label>開始日 <input type="date" id="mDate" required></label>
+  <label>開始時刻 <input type="time" id="mStart" required></label>
+  <label>終了日 <input type="date" id="mEndDate" required></label>
+  <label>終了時刻 <input type="time" id="mEnd" required></label>
 </div>
 <p><button type="submit" id="manualSubmit">追加する</button>
 <button type="button" class="secondary" id="manualRefresh">タスク一覧を再取得</button>
 <button type="button" class="secondary" id="manualCancel" style="display:none">編集をやめる</button></p>
-<p class="muted">新規の手入力はタスクに紐づけて記録します。編集時は関連付けを維持するか、変更・解除できます。</p>
+<p class="muted">新規の手入力はタスクに紐づけて記録します。日をまたぐ場合は終了日も指定してください。編集時は関連付けや日時の変更した項目だけを保存します。</p>
 </form>
 </div>
 </div>`;
@@ -1177,6 +1178,8 @@ const ui = window.KosuUI;
 const $ = ui.$;
 let weekStart = null;
 let editingId = null;
+let editingTimes = null;
+let manualStartDate = null;
 let taskTitleById = new Map();
 let manualTaskPaths = new Map();
 let manualGeneration = 0;
@@ -1314,19 +1317,38 @@ function startEdit(e) {
   const start = new Date(e.started_at);
   const end = e.ended_at ? new Date(e.ended_at) : new Date(e.started_at);
   $("mDate").value = ui.localDate(start);
+  $("mEndDate").value = ui.localDate(end);
+  manualStartDate = $("mDate").value;
   $("mStart").value = String(start.getHours()).padStart(2, "0") + ":" + String(start.getMinutes()).padStart(2, "0");
   $("mEnd").value = String(end.getHours()).padStart(2, "0") + ":" + String(end.getMinutes()).padStart(2, "0");
+  // Keep exact instants separately from minute-precision form controls.
+  editingTimes = { date: $("mDate").value, start: $("mStart").value, end: $("mEnd").value,
+    endDate: $("mEndDate").value, originalStart: start, originalEnd: end };
   void fillManualTasks();
   $("manualForm").scrollIntoView({ behavior: "smooth", block: "start" });
 }
 function resetManual() {
   editingId = null;
+  editingTimes = null;
   $("manualTitle").textContent = "手入力で追加";
   $("manualSubmit").textContent = "追加する";
   $("manualCancel").style.display = "none";
   $("manualForm").reset();
-  $("mDate").value = ui.todayStr();
+  setManualDatesToday();
   void fillManualTasks();
+}
+function setManualDatesToday() {
+  const today = ui.todayStr();
+  $("mDate").value = today;
+  $("mEndDate").value = today;
+  manualStartDate = today;
+}
+function followManualStartDate() {
+  const next = $("mDate").value;
+  // Preserve an explicit different end date; on same-day records keep the
+  // two dates together until the user chooses an end date separately.
+  if ($("mEndDate").value === manualStartDate) $("mEndDate").value = next;
+  manualStartDate = next;
 }
 function updateManualControls() {
   // An existing record can always save times without changing its association.
@@ -1429,7 +1451,8 @@ ui.onReady(async () => {
     } catch (e) { $("msg").textContent = e.message; }
   };
   await fillManualTasks();
-  $("mDate").value = ui.todayStr();
+  setManualDatesToday();
+  $("mDate").onchange = followManualStartDate;
   $("manualCancel").onclick = () => { if (!manualSaving) resetManual(); };
   $("manualRefresh").onclick = async () => { if (!manualSaving && !manualLoadController) await fillManualTasks(); };
   $("manualForm").onsubmit = async (ev) => {
@@ -1437,10 +1460,27 @@ ui.onReady(async () => {
     const taskId = $("mTask").value;
     const keepingAssociation = editingId !== null && taskId === "";
     if (manualSaving || (!manualListReady && !keepingAssociation)) { $("msg").textContent = "タスク一覧の取得または保存が完了するまでお待ちください"; return; }
-    const started = new Date($("mDate").value + "T" + $("mStart").value + ":00");
-    const ended = new Date($("mDate").value + "T" + $("mEnd").value + ":00");
-    if (!(ended > started)) { $("msg").textContent = "終了は開始より後にしてください"; return; }
     const wasEdit = editingId;
+    const date = $("mDate").value, endDate = $("mEndDate").value;
+    const startValue = $("mStart").value, endValue = $("mEnd").value;
+    const original = wasEdit ? editingTimes : null;
+    const startDateChanged = !original || date !== original.date;
+    const endDateChanged = !original || endDate !== original.endDate;
+    const startTimeChanged = !original || startValue !== original.start;
+    const endTimeChanged = !original || endValue !== original.end;
+    const startChanged = startDateChanged || startTimeChanged;
+    const endChanged = endDateChanged || endTimeChanged;
+    const body = {};
+    if (startChanged || endChanged) {
+      const started = startChanged ? new Date(date + "T" + startValue + ":00") : original.originalStart;
+      const ended = endChanged ? new Date(endDate + "T" + endValue + ":00") : original.originalEnd;
+      // A date-only edit moves the time as displayed without losing seconds.
+      if (startChanged && !startTimeChanged) started.setSeconds(original.originalStart.getSeconds(), original.originalStart.getMilliseconds());
+      if (endChanged && !endTimeChanged) ended.setSeconds(original.originalEnd.getSeconds(), original.originalEnd.getMilliseconds());
+      if (!(ended > started)) { $("msg").textContent = "終了は開始より後にしてください"; return; }
+      if (startChanged) body.started_at = started.toISOString();
+      if (endChanged) body.ended_at = ended.toISOString();
+    }
     const path = manualTaskPaths.get(taskId);
     if (!wasEdit && (!manualListComplete || !path)) {
       $("msg").textContent = manualListComplete ? "タスクを選んでください" : "タスク一覧を再取得してください";
@@ -1450,10 +1490,13 @@ ui.onReady(async () => {
       $("msg").textContent = "一覧からタスクを選んでください";
       return;
     }
-    const body = { started_at: started.toISOString(), ended_at: ended.toISOString() };
     // PATCH omits task_id to keep the persisted association. Null is a
     // separate explicit choice; a nonempty task comes from this list.
     if (wasEdit && taskId) body.task_id = taskId === manualDetachValue ? null : taskId;
+    if (wasEdit && Object.keys(body).length === 0) {
+      $("msg").textContent = "変更がありません";
+      return;
+    }
     manualSaving = true;
     updateManualControls();
     try {

@@ -6,6 +6,7 @@
  */
 import { afterEach, describe, expect, it, vi } from "vitest";
 import app from "../src/index";
+import packageMetadata from "../package.json";
 import {
   listConnections,
   loadProjectRowLoose,
@@ -739,7 +740,10 @@ describe("MCP endpoint", () => {
       method: "initialize",
       params: { protocolVersion: "2025-03-26" },
     });
+    expect(init.status).toBe(200);
     expect(init.json.result.serverInfo.name).toBe("kosu");
+    expect(init.json.result.serverInfo.version).toBe(packageMetadata.version);
+    expect(init.json.result.protocolVersion).toBe("2025-03-26");
     const list = await rpc(s, key, {
       jsonrpc: "2.0",
       id: 2,

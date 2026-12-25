@@ -22,3 +22,5 @@ jobs:
         run: npm run typecheck
       - name: Test
         run: npm test
+      - name: Build deployment bundle (dry-run)
+        run: npm run build

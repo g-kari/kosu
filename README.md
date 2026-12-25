@@ -68,9 +68,10 @@ npm run dev
 
 ### バージョンの確認
 
-現状は版の表示元が統一されていません。`package.json` のパッケージ版、
-`src/routes/ui.ts` の `APP_VERSION`（ヘルスチェック表示）、`src/routes/mcp.ts` の
-`SERVER_INFO.version`（MCP 初期化応答）を区別してください。
+版情報は `package.json` のパッケージ版、`src/routes/ui.ts` の `APP_VERSION`
+（ヘルスチェック表示）、`src/routes/mcp.ts` の `SERVER_INFO.version`（MCP 初期化応答）で
+確認できます。旧バージョンではこれらが一致しない場合があるため、確認対象のコミットを
+明確にして照合してください。MCP の `protocolVersion`（通信規約の版）はアプリ版とは別です。
 
 本番で表示される版は [ヘルスチェック](https://kosu.0g0.xyz/health) で確認できますが、
 この値だけでリリースタグ、配備コミット、MCP の版を確定することはできません。

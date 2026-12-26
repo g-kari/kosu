@@ -283,8 +283,17 @@ export function parseActivityWatch(text: string): ImportRow[] {
   collect(parsed, true);
   const out: ImportRow[] = [];
   for (const bucket of buckets) {
-    const events = bucket["events"] as Record<string, unknown>[];
-    for (const event of events) {
+    if ("type" in bucket && bucket["type"] !== "currentwindow") {
+      throw badRequest(
+        "ActivityWatch import accepts currentwindow buckets only. Prepare reviewed window-only data locally.",
+      );
+    }
+    const events = bucket["events"] as unknown[];
+    for (const value of events) {
+      if (!value || typeof value !== "object" || Array.isArray(value)) {
+        throw badRequest("ActivityWatch import requires window event objects.");
+      }
+      const event = value as Record<string, unknown>;
       const timestamp = event["timestamp"];
       const duration = event["duration"];
       if (typeof timestamp !== "string") continue;
@@ -295,10 +304,12 @@ export function parseActivityWatch(text: string): ImportRow[] {
         event["data"] && typeof event["data"] === "object"
           ? (event["data"] as Record<string, unknown>)
           : {};
-      const app =
-        typeof data["app"] === "string" && data["app"]
-          ? (data["app"] as string)
-          : "unknown app";
+      const app = data["app"];
+      if (typeof app !== "string" || !app.trim() || "status" in data) {
+        throw badRequest(
+          "ActivityWatch window events require a nonblank app and no status field.",
+        );
+      }
       out.push({
         taskTitle: `ActivityWatch: ${app}`.slice(0, 300),
         startedAt: new Date(startedMs).toISOString(),
@@ -310,6 +321,26 @@ export function parseActivityWatch(text: string): ImportRow[] {
         throw badRequest("Import is limited to 5000 rows per request");
       }
     }
+  }
+  // Check the entire request before creating any task or time entry. Exact
+  // repeated rows retain the existing import deduplication behavior; only
+  // different overlapping intervals are rejected. Do not reorder the rows.
+  const unique = new Map<string, { start: number; end: number }>();
+  for (const row of out) {
+    unique.set(JSON.stringify(row), {
+      start: Date.parse(row.startedAt),
+      end: Date.parse(row.endedAt ?? row.startedAt),
+    });
+  }
+  const intervals = [...unique.values()].sort((a, b) => a.start - b.start);
+  let previousEnd = -Infinity;
+  for (const interval of intervals) {
+    if (interval.start < previousEnd) {
+      throw badRequest(
+        "ActivityWatch import found overlapping window intervals. Prepare reviewed non-overlapping window data locally.",
+      );
+    }
+    previousEnd = interval.end;
   }
   return out;
 }
@@ -452,6 +483,12 @@ export async function runImport(
       kind: "import",
       status: "ok",
       stats: { ...stats, project_id: project.id },
+      message:
+        format === "activitywatch"
+          ? stats.rows === 0
+            ? "No eligible window events were found; no entries were created."
+            : "ActivityWatch rows are raw window wall-clock estimates, not AFK-filtered active effort or approved/billable time. Review before using totals."
+          : null,
       createdByAccountId: actorAccountId,
     });
     return { run, stats };

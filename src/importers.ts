@@ -258,7 +258,7 @@ export function parseActivityWatch(text: string): ImportRow[] {
     throw badRequest("ActivityWatch import requires a JSON document");
   }
   const buckets: Record<string, unknown>[] = [];
-  const collect = (value: unknown) => {
+  const collect = (value: unknown, allowBareMap = false) => {
     if (Array.isArray(value)) {
       for (const v of value) collect(v);
       return;
@@ -268,10 +268,19 @@ export function parseActivityWatch(text: string): ImportRow[] {
       if (Array.isArray(rec["events"])) buckets.push(rec);
       else if (rec["buckets"] && typeof rec["buckets"] === "object") {
         collect(Object.values(rec["buckets"] as Record<string, unknown>));
+      } else if (allowBareMap) {
+        // A bare bucket map is supported at the document root only.
+        // Do not recursively traverse arbitrary metadata.
+        for (const child of Object.values(rec)) {
+          if (child && typeof child === "object" && !Array.isArray(child)) {
+            const bucket = child as Record<string, unknown>;
+            if (Array.isArray(bucket["events"])) buckets.push(bucket);
+          }
+        }
       }
     }
   };
-  collect(parsed);
+  collect(parsed, true);
   const out: ImportRow[] = [];
   for (const bucket of buckets) {
     const events = bucket["events"] as Record<string, unknown>[];

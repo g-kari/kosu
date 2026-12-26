@@ -136,9 +136,15 @@ export function nextRunAt(schedule: string, fromIso: string): string | null {
     case "weekly":
       from.setUTCDate(from.getUTCDate() + 7);
       break;
-    case "monthly":
-      from.setUTCMonth(from.getUTCMonth() + 1);
+    case "monthly": {
+      const day = from.getUTCDate();
+      // Move to the target month before restoring the day to avoid overflow.
+      from.setUTCMonth(from.getUTCMonth() + 1, 1);
+      const monthEnd = new Date(from.getTime());
+      monthEnd.setUTCMonth(monthEnd.getUTCMonth() + 1, 0);
+      from.setUTCDate(Math.min(day, monthEnd.getUTCDate()));
       break;
+    }
     default:
       return null;
   }

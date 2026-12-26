@@ -17,6 +17,7 @@ import {
   type ResourceRef,
   type RoleChain,
 } from "./permissions";
+import { isDateString } from "./timecalc";
 import { randomId } from "./tokens";
 import type {
   Env,
@@ -41,7 +42,7 @@ export function cleanName(input: unknown, field = "name"): string {
 
 function optionalDate(input: unknown, field: string): string | null {
   if (input === undefined || input === null || input === "") return null;
-  if (typeof input !== "string" || !/^\d{4}-\d{2}-\d{2}$/.test(input)) {
+  if (!isDateString(input)) {
     throw badRequest(`"${field}" must be a YYYY-MM-DD date`);
   }
   return input;

@@ -252,6 +252,128 @@ describe("hierarchy CRUD authorization", () => {
     expect(badColor.status).toBe(400);
   });
 
+  const invalidProjectDates = [
+    ["starts_on", "2026-02-29"],
+    ["due_on", "2026-04-31"],
+    ["starts_on", "2026-13-01"],
+    ["due_on", "2026-01-00"],
+    ["starts_on", "2026-01-32"],
+    ["due_on", "2026-00-01"],
+  ] as const;
+
+  it.each(invalidProjectDates)(
+    "rejects impossible project creation date %s=%s without creating a project",
+    async (field, value) => {
+      const db = new FakeDb();
+      const { cookie } = await setupOwner(db);
+      const ids = await buildHierarchy(db, cookie);
+      const path = `/api/v1/tenants/${ids.tenantId}/workspaces/${ids.workspaceId}/teams/${ids.teamId}/projects`;
+      const res = await call(db, path, {
+        method: "POST",
+        cookie,
+        body: { name: "Invalid date", starts_on: "2026-01-01", due_on: "2026-12-31", [field]: value },
+      });
+      const list = await call(db, path, { cookie });
+      expect(list.status).toBe(200);
+      const body = (await list.json()) as { projects: { id: string }[] };
+      expect(res.status).toBe(400);
+      expect(body.projects.map((project) => project.id)).toEqual([ids.projectId]);
+    },
+  );
+
+  it.each(invalidProjectDates)(
+    "rejects impossible project patch date %s=%s without partially updating",
+    async (field, value) => {
+      const db = new FakeDb();
+      const { cookie } = await setupOwner(db);
+      const ids = await buildHierarchy(db, cookie);
+      const path = `/api/v1/tenants/${ids.tenantId}/workspaces/${ids.workspaceId}/teams/${ids.teamId}/projects/${ids.projectId}`;
+      const res = await call(db, path, {
+        method: "PATCH",
+        cookie,
+        body: {
+          name: "Unexpected change",
+          color: "#f1f1f1",
+          starts_on: "2026-01-01",
+          due_on: "2027-12-31",
+          [field]: value,
+        },
+      });
+      const read = await call(db, path, { cookie });
+      expect(read.status).toBe(200);
+      const body = (await read.json()) as {
+        project: { name: string; color: string; starts_on: string | null; due_on: string | null };
+      };
+      expect(res.status).toBe(400);
+      expect(body.project).toMatchObject({
+        name: "プロジェクトX",
+        color: "#1e4fd8",
+        starts_on: null,
+        due_on: "2026-12-31",
+      });
+    },
+  );
+
+  it("preserves valid project dates, omitted dates, and explicit clearing", async () => {
+    const db = new FakeDb();
+    const { cookie } = await setupOwner(db);
+    const ids = await buildHierarchy(db, cookie);
+    const collection = `/api/v1/tenants/${ids.tenantId}/workspaces/${ids.workspaceId}/teams/${ids.teamId}/projects`;
+    const created = await call(db, collection, {
+      method: "POST",
+      cookie,
+      body: { name: "Leap year", starts_on: "2028-02-29", due_on: "2028-12-31" },
+    });
+    expect(created.status).toBe(201);
+    const body = (await created.json()) as {
+      project: { id: string; starts_on: string | null; due_on: string | null };
+    };
+    expect(body.project).toMatchObject({ starts_on: "2028-02-29", due_on: "2028-12-31" });
+    const path = `${collection}/${body.project.id}`;
+    const malformed = await call(db, path, {
+      method: "PATCH",
+      cookie,
+      body: { starts_on: "2028-2-29" },
+    });
+    expect(malformed.status).toBe(400);
+    const omitted = await call(db, path, {
+      method: "PATCH",
+      cookie,
+      body: { name: "Renamed" },
+    });
+    expect(omitted.status).toBe(200);
+    expect(await omitted.json()).toMatchObject({
+      project: { starts_on: "2028-02-29", due_on: "2028-12-31" },
+    });
+    const updated = await call(db, path, {
+      method: "PATCH",
+      cookie,
+      body: { due_on: "2029-01-01" },
+    });
+    expect(updated.status).toBe(200);
+    expect(await updated.json()).toMatchObject({
+      project: { starts_on: "2028-02-29", due_on: "2029-01-01" },
+    });
+    const cleared = await call(db, path, {
+      method: "PATCH",
+      cookie,
+      body: { starts_on: null },
+    });
+    expect(cleared.status).toBe(200);
+    expect(await cleared.json()).toMatchObject({
+      project: { starts_on: null, due_on: "2029-01-01" },
+    });
+    const clearedEmpty = await call(db, path, {
+      method: "PATCH",
+      cookie,
+      body: { due_on: "" },
+    });
+    expect(clearedEmpty.status).toBe(200);
+    expect(await clearedEmpty.json()).toMatchObject({
+      project: { starts_on: null, due_on: null },
+    });
+  });
+
   it("rejects session mutations without a same-origin Origin header", async () => {
     const db = new FakeDb();
     const { cookie } = await setupOwner(db);

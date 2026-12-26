@@ -11,7 +11,9 @@ import { nowIso } from "./accounts";
 import { badRequest, notFound } from "./errors";
 import { attachLabel, labelsOfTask } from "./labels";
 import {
+  insertDependency,
   insertTask,
+  listDependencies,
   listTasks,
   type TaskInput,
 } from "./tasks";
@@ -501,6 +503,19 @@ export async function duplicateTask(
       }
     };
     await walk(root.id, rootCopy.id);
+    // Only remap live edges whose two original endpoints were copied.
+    // Use the usual dependency insertion path so validation and sync
+    // change records are identical to those of directly created edges.
+    if (idMap.size > 1) {
+      const dependencies = await listDependencies(env, project.id);
+      for (const dependency of dependencies) {
+        const taskId = idMap.get(dependency.task_id);
+        const dependsOnId = idMap.get(dependency.depends_on_task_id);
+        if (taskId !== undefined && dependsOnId !== undefined) {
+          await insertDependency(env, project, taskId, dependsOnId, source);
+        }
+      }
+    }
   }
   return { root: rootCopy, created, idMap };
 }

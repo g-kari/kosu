@@ -19,6 +19,7 @@ import { badRequest, notFound } from "./errors";
 import { cleanName } from "./hierarchy";
 import { accessForRef, loadRoleChain } from "./permissions";
 import { randomId } from "./tokens";
+import { isDateString } from "./timecalc";
 import type {
   Env,
   LabelRow,
@@ -286,12 +287,26 @@ export function parseFilterQuery(input: unknown): TaskFilterQuery {
   return out;
 }
 
+/** Validate before saving or applying; do not rewrite historical filter data. */
+function validateDueRange(filter: TaskFilterQuery): void {
+  for (const key of ["due_from", "due_to"] as const) {
+    const value = filter[key];
+    if (value !== undefined && value !== null && !isDateString(value)) {
+      throw badRequest(`"${key}" must be a valid YYYY-MM-DD date`);
+    }
+  }
+  if (filter.due_from && filter.due_to && filter.due_from > filter.due_to) {
+    throw badRequest('"due_from" must be on or before "due_to"');
+  }
+}
+
 /** Apply a filter query to a task list (server-side, plaintext fields). */
 export function applyTaskFilter(
   tasks: TaskRow[],
   filter: TaskFilterQuery,
   labelMap?: Map<string, Set<string>>,
 ): TaskRow[] {
+  validateDueRange(filter);
   return tasks.filter((t) => {
     if (!filter.include_archived && t.archived_at) return false;
     if (filter.q && !t.title.toLowerCase().includes(filter.q.toLowerCase())) {
@@ -348,6 +363,7 @@ export async function createSavedFilter(
     query: TaskFilterQuery;
   },
 ): Promise<SavedFilterRow> {
+  validateDueRange(input.query);
   const now = nowIso();
   const row: SavedFilterRow = {
     id: randomId(),

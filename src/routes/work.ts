@@ -24,6 +24,7 @@
  *   /me/recent
  */
 import { Hono } from "hono";
+import { atomicWrites } from "../atomic-writes";
 import { recordAudit } from "../audit";
 import {
   createAttachment,
@@ -795,16 +796,21 @@ workRoutes.put(`${TASK_PATH}/:taskId/custom-fields`, async (c) => {
   if (typeof values !== "object" || values === null || Array.isArray(values)) {
     throw badRequest('"values" must be an object of field_id -> value');
   }
-  for (const [fieldId, value] of Object.entries(values)) {
-    const def = await loadFieldDef(c.env, a.projectId, fieldId);
-    await setTaskFieldValue(c.env, {
-      tenantId: a.tenantId,
-      taskId: task.id,
-      def,
-      value,
-      accountId: principal.accountId,
-    });
-  }
+  // A multi-field update is one user action. Queue every validated write
+  // before committing; an invalid or missing later field must not leave
+  // earlier fields changed. Each field ID is unique in this JSON object.
+  await atomicWrites(c.env, async (transaction) => {
+    for (const [fieldId, value] of Object.entries(values)) {
+      const def = await loadFieldDef(transaction, a.projectId, fieldId);
+      await setTaskFieldValue(transaction, {
+        tenantId: a.tenantId,
+        taskId: task.id,
+        def,
+        value,
+        accountId: principal.accountId,
+      });
+    }
+  });
   const defs = await listFieldDefs(c.env, a.projectId);
   const stored = await listTaskFieldValues(c.env, task.id);
   const byField = new Map(stored.map((v) => [v.field_id, v.value]));

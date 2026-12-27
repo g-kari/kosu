@@ -899,9 +899,8 @@ export async function spawnNextOccurrence(
   const base = completionBasis
     ? completionDate
     : (completed.due_date ?? completed.start_date ?? completionDate);
-  const nextDue = nextRecurrenceDate(rule, base);
-  const lastDate = completed.due_date ? nextDue : nextRecurrenceDate(rule, base);
-  if (rule.end_date && lastDate > rule.end_date) {
+  const nextDate = nextRecurrenceDate(rule, base);
+  if (rule.end_date && nextDate > rule.end_date) {
     await env.DB.prepare(
       "UPDATE recurrence_rules SET active = ?1, updated_at = ?2 WHERE id = ?3",
     )
@@ -913,13 +912,14 @@ export async function spawnNextOccurrence(
   let nextStart = completed.start_date;
   if (completed.start_date && completed.due_date) {
     const deltaMs =
-      Date.parse(`${nextDue}T12:00:00Z`) - Date.parse(`${completed.due_date}T12:00:00Z`);
+      Date.parse(`${nextDate}T12:00:00Z`) - Date.parse(`${completed.due_date}T12:00:00Z`);
     const shifted = new Date(
       Date.parse(`${completed.start_date}T12:00:00Z`) + deltaMs,
     );
     nextStart = shifted.toISOString().slice(0, 10);
-  } else if (completionBasis && completed.start_date && !completed.due_date) {
-    nextStart = nextDue;
+  } else if (completed.start_date && !completed.due_date) {
+    // A start-only task uses its start date as the recurrence anchor.
+    nextStart = nextDate;
   }
   const project = await env.DB.prepare(
     "SELECT * FROM projects WHERE id = ?1 AND deleted_at IS NULL",
@@ -945,7 +945,7 @@ export async function spawnNextOccurrence(
       assigneeAccountId: completed.assignee_account_id,
       parentTaskId: completed.parent_task_id,
       startDate: nextStart,
-      dueDate: completed.due_date ? nextDue : null,
+      dueDate: completed.due_date ? nextDate : null,
       sortOrder: completed.sort_order,
       estimateMinutes: completed.estimate_minutes,
       estimatePoints: completed.estimate_points ?? null,

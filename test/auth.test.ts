@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import app from "../src/index";
 import { normalizeScopes, scopeAllows } from "../src/apikeys";
 import { safeNextPath } from "../src/session";
@@ -136,7 +136,25 @@ describe("GET /me", () => {
 describe("GET /auth/login", () => {
   it("redirects to the IdP authorize endpoint with PKCE parameters", async () => {
     const db = new FakeDb();
-    const res = await app.request("https://kosu.0g0.xyz/auth/login", {}, makeEnv(db));
+    // Keep the unit test independent of the deployed identity provider.
+    const discovery = vi.fn(async (url: string, init?: RequestInit) => {
+      expect(url).toBe("https://id.0g0.xyz/.well-known/openid-configuration");
+      expect(init?.redirect).toBe("manual");
+      return Response.json({
+        issuer: "https://id.0g0.xyz",
+        authorization_endpoint: "https://id.0g0.xyz/auth/authorize",
+        token_endpoint: "https://id.0g0.xyz/auth/token",
+        jwks_uri: "https://id.0g0.xyz/.well-known/jwks.json",
+      });
+    });
+    vi.stubGlobal("fetch", discovery);
+    let res: Response;
+    try {
+      res = await app.request("https://kosu.0g0.xyz/auth/login", {}, makeEnv(db));
+    } finally {
+      vi.unstubAllGlobals();
+    }
+    expect(discovery).toHaveBeenCalledTimes(1);
     expect(res.status).toBe(302);
     const location = res.headers.get("location") ?? "";
     expect(location.startsWith("https://id.0g0.xyz/auth/authorize?")).toBe(

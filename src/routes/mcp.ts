@@ -29,13 +29,14 @@ import {
   wwwAuthenticateHeader,
 } from "../oauth";
 import type { Env, Principal, Variables } from "../types";
+import { APP_VERSION } from "../version";
 import type { Ctx } from "./http";
 
 export const mcpRoutes = new Hono<{ Bindings: Env; Variables: Variables }>();
 
 const PROTOCOL_VERSION = "2025-03-26";
 const SUPPORTED_VERSIONS = ["2024-11-05", "2025-03-26", "2025-06-18"];
-const SERVER_INFO = { name: "kosu", version: "0.5.0" };
+const SERVER_INFO = { name: "kosu", version: APP_VERSION };
 const BODY_LIMIT = 1024 * 1024;
 
 interface JsonRpcRequest {

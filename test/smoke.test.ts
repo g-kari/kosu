@@ -1,5 +1,7 @@
 import { describe, expect, it } from "vitest";
 import app from "../src/index";
+import packageMetadata from "../package.json";
+import lockMetadata from "../package-lock.json";
 import {
   decryptField,
   encryptField,
@@ -11,6 +13,11 @@ const TEST_KEY = Buffer.alloc(32, 7).toString("base64");
 const WRONG_KEY = Buffer.alloc(32, 9).toString("base64");
 
 describe("app", () => {
+  it("keeps the package and lockfile release versions in sync", () => {
+    expect(lockMetadata.version).toBe(packageMetadata.version);
+    expect(lockMetadata.packages[""].version).toBe(packageMetadata.version);
+  });
+
   it("GET / returns the HTML landing page for browsers", async () => {
     const res = await app.request("/", {
       headers: { accept: "text/html,application/xhtml+xml" },
@@ -34,7 +41,7 @@ describe("app", () => {
     };
     expect(body.name).toBe("Kosu");
     expect(body.status).toBe("ok");
-    expect(body.version).toBe("0.12.0");
+    expect(body.version).toBe(packageMetadata.version);
   });
 
   it("GET /health returns ok with the service identity", async () => {
@@ -42,15 +49,16 @@ describe("app", () => {
     expect(res.status).toBe(200);
     const body = (await res.json()) as { status: string; version: string };
     expect(body.status).toBe("ok");
-    expect(body.version).toBe("0.12.0");
+    expect(body.version).toBe(packageMetadata.version);
   });
 
   it("GET /api/health returns the service identity", async () => {
     const res = await app.request("/api/health");
     expect(res.status).toBe(200);
-    const body = (await res.json()) as { name: string; status: string };
+    const body = (await res.json()) as { name: string; status: string; version: string };
     expect(body.name).toBe("Kosu");
     expect(body.status).toBe("ok");
+    expect(body.version).toBe(packageMetadata.version);
   });
 });
 

@@ -35,13 +35,14 @@ import { Hono } from "hono";
 import { t, type Locale } from "../i18n";
 import type { UserPrefs } from "../prefs";
 import type { Env, Variables } from "../types";
+import { APP_VERSION } from "../version";
 import type { Ctx } from "./http";
 import { OFFLINE_URL, assetUrl, prefsFor, sessionAccountId, shell } from "./pages";
 import { TASKS_SCRIPT } from "./tasks-script";
 
 export const uiRoutes = new Hono<{ Bindings: Env; Variables: Variables }>();
 
-export const APP_VERSION = "0.12.0";
+export { APP_VERSION } from "../version";
 
 /** The service identity JSON (moved from `GET /`, kept for compat). */
 export const SERVICE_IDENTITY = {

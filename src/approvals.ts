@@ -215,8 +215,8 @@ export async function lockPeriod(
   tenantId: string,
   period: string,
 ): Promise<void> {
-  if (!/^\d{4}-\d{2}$/.test(period)) {
-    throw badRequest('"period" must be YYYY-MM');
+  if (!/^\d{4}-(0[1-9]|1[0-2])$/.test(period)) {
+    throw badRequest('"period" must be YYYY-MM with a month from 01 to 12');
   }
   if (await isMonthLocked(env, tenantId, period)) return;
   await env.DB.prepare(

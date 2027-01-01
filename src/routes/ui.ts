@@ -1160,13 +1160,15 @@ const TIME_HTML = `
 <strong id="manualTitle">手入力で追加</strong>
 <div class="form-grid" style="margin-top:.6rem">
   <label class="full">タスク <select id="mTask"></select></label>
-  <label>日付 <input type="date" id="mDate" required></label>
-  <label>開始 <input type="time" id="mStart" required></label>
-  <label>終了 <input type="time" id="mEnd" required></label>
+  <label>開始日 <input type="date" id="mDate" required></label>
+  <label>開始時刻 <input type="time" id="mStart" required></label>
+  <label>終了日 <input type="date" id="mEndDate" required></label>
+  <label>終了時刻 <input type="time" id="mEnd" required></label>
 </div>
 <p><button type="submit" id="manualSubmit">追加する</button>
+<button type="button" class="secondary" id="manualRefresh">タスク一覧を再取得</button>
 <button type="button" class="secondary" id="manualCancel" style="display:none">編集をやめる</button></p>
-<p class="muted">手入力はタスクに紐づけて記録します。</p>
+<p class="muted">新規の手入力はタスクに紐づけて記録します。日をまたぐ場合は終了日も指定してください。編集時は関連付けや日時の変更した項目だけを保存します。</p>
 </form>
 </div>
 </div>`;
@@ -1176,8 +1178,16 @@ const ui = window.KosuUI;
 const $ = ui.$;
 let weekStart = null;
 let editingId = null;
+let editingTimes = null;
+let manualStartDate = null;
 let taskTitleById = new Map();
-let taskProjectPathById = new Map();
+let manualTaskPaths = new Map();
+let manualGeneration = 0;
+let manualLoadController = null;
+let manualListReady = false;
+let manualListComplete = false;
+let manualSaving = false;
+const manualDetachValue = "__detach__";
 
 function computeWeekStart(fromDateStr) {
   const parts = fromDateStr.split("-").map(Number);
@@ -1188,12 +1198,10 @@ function computeWeekStart(fromDateStr) {
 }
 async function loadTaskIndex() {
   taskTitleById = new Map();
-  taskProjectPathById = new Map();
   for (const p of ui.projects().slice(0, 20)) {
     const data = await ui.api(p.path + "/tasks").catch(() => ({ tasks: [] }));
     for (const t of data.tasks) {
       taskTitleById.set(t.id, t.title);
-      taskProjectPathById.set(t.id, p.path);
     }
   }
 }
@@ -1301,6 +1309,7 @@ async function loadWeek() {
   }
 }
 function startEdit(e) {
+  if (manualSaving) return;
   editingId = e.id;
   $("manualTitle").textContent = "工数を編集";
   $("manualSubmit").textContent = "保存する";
@@ -1308,30 +1317,124 @@ function startEdit(e) {
   const start = new Date(e.started_at);
   const end = e.ended_at ? new Date(e.ended_at) : new Date(e.started_at);
   $("mDate").value = ui.localDate(start);
+  $("mEndDate").value = ui.localDate(end);
+  manualStartDate = $("mDate").value;
   $("mStart").value = String(start.getHours()).padStart(2, "0") + ":" + String(start.getMinutes()).padStart(2, "0");
   $("mEnd").value = String(end.getHours()).padStart(2, "0") + ":" + String(end.getMinutes()).padStart(2, "0");
-  fillManualTasks().then(() => { if (e.task_id) $("mTask").value = e.task_id; });
+  // Keep exact instants separately from minute-precision form controls.
+  editingTimes = { date: $("mDate").value, start: $("mStart").value, end: $("mEnd").value,
+    endDate: $("mEndDate").value, originalStart: start, originalEnd: end };
+  void fillManualTasks();
   $("manualForm").scrollIntoView({ behavior: "smooth", block: "start" });
 }
 function resetManual() {
   editingId = null;
+  editingTimes = null;
   $("manualTitle").textContent = "手入力で追加";
   $("manualSubmit").textContent = "追加する";
   $("manualCancel").style.display = "none";
   $("manualForm").reset();
-  $("mDate").value = ui.todayStr();
+  setManualDatesToday();
+  void fillManualTasks();
 }
-async function fillManualTasks() {
+function setManualDatesToday() {
+  const today = ui.todayStr();
+  $("mDate").value = today;
+  $("mEndDate").value = today;
+  manualStartDate = today;
+}
+function followManualStartDate() {
+  const next = $("mDate").value;
+  // Preserve an explicit different end date; on same-day records keep the
+  // two dates together until the user chooses an end date separately.
+  if ($("mEndDate").value === manualStartDate) $("mEndDate").value = next;
+  manualStartDate = next;
+}
+function updateManualControls() {
+  // An existing record can always save times without changing its association.
+  const taskId = $("mTask").value;
+  const keepingAssociation = editingId !== null && taskId === "";
+  const unavailableSelection = taskId !== "" && taskId !== manualDetachValue && !manualTaskPaths.has(taskId);
+  $("manualSubmit").disabled = manualSaving || (!manualListReady && !keepingAssociation) || unavailableSelection;
+  $("manualRefresh").disabled = manualSaving || manualLoadController !== null;
+  $("manualRefresh").textContent = manualLoadController ? "タスク一覧を取得中…" : "タスク一覧を再取得";
+}
+async function fillManualTasks(preserveSelection = false) {
+  const generation = ++manualGeneration;
+  // Editing another record or resetting the form supersedes the previous
+  // manual list. Abort its reads, never writes or the timer/list refreshes.
+  if (manualLoadController) manualLoadController.abort();
+  const controller = new AbortController();
+  manualLoadController = controller;
+  const isEdit = editingId !== null;
   const sel = $("mTask");
-  sel.innerHTML = "";
-  for (const p of ui.projects().slice(0, 20)) {
-    const data = await ui.api(p.path + "/tasks").catch(() => ({ tasks: [] }));
-    for (const t of data.tasks) {
-      const o = document.createElement("option");
-      o.value = t.id; o.textContent = p.name + " / " + t.title;
-      sel.appendChild(o);
+  manualListReady = false;
+  manualListComplete = false;
+  manualTaskPaths = new Map();
+  sel.disabled = true;
+  // Only an explicit refresh retains the current draft selection. Editing
+  // another record or resetting the form must not carry it across records.
+  const selected = preserveSelection ? sel.value : "";
+  const addOption = (value, label) => {
+    const option = document.createElement("option");
+    option.value = value;
+    option.textContent = label;
+    sel.appendChild(option);
+  };
+  const resetOptions = () => {
+    sel.innerHTML = "";
+    addOption("", isEdit ? "現在の関連付けを変更しない" : "タスクを選択してください");
+    if (isEdit) addOption(manualDetachValue, "関連付けを解除する");
+  };
+  resetOptions();
+  if (selected && selected !== manualDetachValue) addOption(selected, "選択したタスクを確認中…");
+  sel.value = selected;
+  updateManualControls();
+  const paths = new Map();
+  const entries = [];
+  let complete = true;
+  // Use the same explicit project list as the selector; each selected task
+  // and its POST route must come from the same successful response.
+  const projects = ui.projects();
+  const batchSize = 4;
+  for (let i = 0; i < projects.length; i += batchSize) {
+    const batch = projects.slice(i, i + batchSize);
+    const results = await Promise.all(batch.map(async (p) => {
+      try {
+        const data = await ui.api(p.path + "/tasks", { signal: controller.signal });
+        return Array.isArray(data.tasks) ? { project: p, tasks: data.tasks } : null;
+      } catch (err) {
+        return null;
+      }
+    }));
+    if (generation !== manualGeneration) return;
+    for (const result of results) {
+      if (!result) { complete = false; continue; }
+      for (const t of result.tasks) {
+        if (paths.has(t.id)) { complete = false; continue; }
+        paths.set(t.id, result.project.path);
+        entries.push({ id: t.id, title: result.project.name + " / " + t.title });
+      }
     }
   }
+  if (generation !== manualGeneration) return;
+  resetOptions();
+  for (const t of entries) addOption(t.id, t.title);
+  if (selected && selected !== manualDetachValue && !paths.has(selected)) {
+    // Keep the draft visibly unresolved, not silently changed to "keep".
+    // Never reuse a stale project route for a save.
+    addOption(selected, "選択したタスクが見つかりません。選択し直してください");
+  }
+  sel.value = selected;
+  manualTaskPaths = paths;
+  manualListComplete = complete;
+  manualListReady = true;
+  sel.disabled = false;
+  manualLoadController = null;
+  updateManualControls();
+  const incompleteMessage = "一部のタスクを取得できませんでした。新規記録は一覧を再取得してから追加してください。";
+  if (!complete) $("msg").textContent = incompleteMessage;
+  else if ($("msg").textContent === incompleteMessage) $("msg").textContent = "";
 }
 ui.onReady(async () => {
   weekStart = computeWeekStart(ui.todayStr());
@@ -1359,35 +1462,70 @@ ui.onReady(async () => {
     } catch (e) { $("msg").textContent = e.message; }
   };
   await fillManualTasks();
-  $("mDate").value = ui.todayStr();
-  $("manualCancel").onclick = () => resetManual();
+  setManualDatesToday();
+  $("mDate").onchange = followManualStartDate;
+  $("manualCancel").onclick = () => { if (!manualSaving) resetManual(); };
+  $("mTask").onchange = updateManualControls;
+  $("manualRefresh").onclick = async () => { if (!manualSaving && !manualLoadController) await fillManualTasks(true); };
   $("manualForm").onsubmit = async (ev) => {
     ev.preventDefault();
     const taskId = $("mTask").value;
-    const started = new Date($("mDate").value + "T" + $("mStart").value + ":00");
-    const ended = new Date($("mDate").value + "T" + $("mEnd").value + ":00");
-    if (!(ended > started)) { $("msg").textContent = "終了は開始より後にしてください"; return; }
+    const keepingAssociation = editingId !== null && taskId === "";
+    if (manualSaving || (!manualListReady && !keepingAssociation)) { $("msg").textContent = "タスク一覧の取得または保存が完了するまでお待ちください"; return; }
     const wasEdit = editingId;
+    const date = $("mDate").value, endDate = $("mEndDate").value;
+    const startValue = $("mStart").value, endValue = $("mEnd").value;
+    const original = wasEdit ? editingTimes : null;
+    const startDateChanged = !original || date !== original.date;
+    const endDateChanged = !original || endDate !== original.endDate;
+    const startTimeChanged = !original || startValue !== original.start;
+    const endTimeChanged = !original || endValue !== original.end;
+    const startChanged = startDateChanged || startTimeChanged;
+    const endChanged = endDateChanged || endTimeChanged;
+    const body = {};
+    if (startChanged || endChanged) {
+      const started = startChanged ? new Date(date + "T" + startValue + ":00") : original.originalStart;
+      const ended = endChanged ? new Date(endDate + "T" + endValue + ":00") : original.originalEnd;
+      // A date-only edit moves the time as displayed without losing seconds.
+      if (startChanged && !startTimeChanged) started.setSeconds(original.originalStart.getSeconds(), original.originalStart.getMilliseconds());
+      if (endChanged && !endTimeChanged) ended.setSeconds(original.originalEnd.getSeconds(), original.originalEnd.getMilliseconds());
+      if (!(ended > started)) { $("msg").textContent = "終了は開始より後にしてください"; return; }
+      if (startChanged) body.started_at = started.toISOString();
+      if (endChanged) body.ended_at = ended.toISOString();
+    }
+    const path = manualTaskPaths.get(taskId);
+    if (!wasEdit && (!manualListComplete || !path)) {
+      $("msg").textContent = manualListComplete ? "タスクを選んでください" : "タスク一覧を再取得してください";
+      return;
+    }
+    if (wasEdit && taskId && taskId !== manualDetachValue && !path) {
+      $("msg").textContent = "一覧からタスクを選んでください";
+      return;
+    }
+    // PATCH omits task_id to keep the persisted association. Null is a
+    // separate explicit choice; a nonempty task comes from this list.
+    if (wasEdit && taskId) body.task_id = taskId === manualDetachValue ? null : taskId;
+    if (wasEdit && Object.keys(body).length === 0) {
+      $("msg").textContent = "変更がありません";
+      return;
+    }
+    manualSaving = true;
+    updateManualControls();
     try {
-      if (editingId) {
-        await ui.api(ui.tenantPath() + "/time-entries/" + editingId, ui.jsonOpts("PATCH", {
-          started_at: started.toISOString(),
-          ended_at: ended.toISOString(),
-          task_id: taskId || null,
-        }));
+      if (wasEdit) {
+        await ui.api(ui.tenantPath() + "/time-entries/" + wasEdit, ui.jsonOpts("PATCH", body));
       } else {
-        const path = taskProjectPathById.get(taskId);
-        if (!path) { $("msg").textContent = "タスクを選んでください"; return; }
-        await ui.api(path + "/tasks/" + taskId + "/time-entries", ui.jsonOpts("POST", {
-          started_at: started.toISOString(),
-          ended_at: ended.toISOString(),
-        }));
+        await ui.api(path + "/tasks/" + taskId + "/time-entries", ui.jsonOpts("POST", body));
       }
       resetManual();
-      await loadTaskIndex();
+      if (!keepingAssociation) await loadTaskIndex();
       await loadWeek();
       ui.toast(wasEdit ? "工数を修正しました" : "工数を追加しました");
     } catch (e) { $("msg").textContent = e.message; }
+    finally {
+      manualSaving = false;
+      updateManualControls();
+    }
   };
   $("prevWeek").onclick = async () => { weekStart = ui.addDays(weekStart, -7); await loadWeek(); };
   $("nextWeek").onclick = async () => { weekStart = ui.addDays(weekStart, 7); await loadWeek(); };

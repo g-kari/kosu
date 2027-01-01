@@ -239,7 +239,7 @@ export async function instantiateProjectTemplate(
     templateId: string;
     teamId: string;
     name?: string;
-    startDate?: string;
+    startDate?: unknown;
   },
 ): Promise<{ project: ProjectRow; taskCount: number }> {
   const template = await getProjectTemplate(env, args.tenantId, args.templateId);
@@ -258,10 +258,15 @@ export async function instantiateProjectTemplate(
   if (!team) throw notFound("Team not found");
   const workspace = await loadWorkspace(env, args.tenantId, team.workspace_id);
   await hierarchyGuard(env,principal,{tenantId:args.tenantId,workspaceId:workspace.id,teamId:team.id},"write");
+  // Preserve the optional/default form, but never substitute today for a
+  // malformed supplied value: all copied dates depend on this anchor.
   const startDate =
-    args.startDate && isDateString(args.startDate)
-      ? args.startDate
-      : nowIso().slice(0, 10);
+    args.startDate === undefined || args.startDate === null || args.startDate === ""
+      ? nowIso().slice(0, 10)
+      : args.startDate;
+  if (!isDateString(startDate)) {
+    throw badRequest('"start_date" must be a YYYY-MM-DD date');
+  }
   const shift = daysBetween(payload.base_date, startDate);
   const shifted = (off: number | null): string | null =>
     off === null ? null : addDays(payload.base_date, off + shift);

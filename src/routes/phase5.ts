@@ -309,10 +309,7 @@ phase5Routes.post(
         templateId: c.req.param("templateId") as string,
         teamId,
         name: typeof body["name"] === "string" ? body["name"] : undefined,
-        startDate:
-          typeof body["start_date"] === "string"
-            ? body["start_date"]
-            : undefined,
+        startDate: body["start_date"],
       },
     );
     return c.json(

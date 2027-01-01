@@ -102,6 +102,102 @@ async function createEntry(
 }
 
 describe("reports, rates, budgets and leave", () => {
+  it.each([
+    { name: "no leave", overrides: [], leave: [], expectedDays: 2 },
+    {
+      name: "leave on a weekly holiday",
+      overrides: [],
+      leave: ["2026-11-14"],
+      expectedDays: 2,
+    },
+    {
+      name: "leave on a calendar holiday",
+      overrides: [{ date: "2026-11-16", kind: "holiday" }],
+      leave: ["2026-11-16"],
+      expectedDays: 1,
+    },
+    {
+      name: "leave on a weekend marked as a workday",
+      overrides: [{ date: "2026-11-14", kind: "workday" }],
+      leave: ["2026-11-14"],
+      expectedDays: 2,
+    },
+    {
+      name: "duplicate leave on an ordinary workday",
+      overrides: [],
+      leave: ["2026-11-16", "2026-11-16"],
+      expectedDays: 1,
+    },
+    {
+      name: "leave on both a workday and a holiday",
+      overrides: [],
+      leave: ["2026-11-14", "2026-11-16"],
+      expectedDays: 1,
+    },
+  ])("counts only working days for the expected hours: $name", async ({
+    overrides,
+    leave,
+    expectedDays,
+  }) => {
+    const db = new FakeDb();
+    const owner = await setupOwner(db);
+    const h = await buildHierarchy(db, owner.cookie);
+    const task = await createTask(db, owner.cookie, h.projectPath, {
+      title: "所定工数",
+    });
+    await createEntry(db, owner.cookie, h.projectPath, task.id, {
+      started_at: "2026-11-17T09:00:00.000Z",
+      ended_at: "2026-11-17T10:00:00.000Z",
+    });
+    const rate = await call(db, `${h.tenantPath}/rates/${owner.accountId}`, {
+      method: "PUT",
+      cookie: owner.cookie,
+      body: { rate_cents_per_hour: 6000, currency: "JPY" },
+    });
+    expect(rate.status).toBe(200);
+
+    for (const day of overrides) {
+      const res = await call(db, `${h.tenantPath}/calendar/${day.date}`, {
+        method: "PUT",
+        cookie: owner.cookie,
+        body: { kind: day.kind },
+      });
+      expect(res.status).toBe(200);
+    }
+    for (const date of leave) {
+      const res = await call(db, `${h.tenantPath}/leave`, {
+        method: "POST",
+        cookie: owner.cookie,
+        body: { date, kind: "vacation" },
+      });
+      expect(res.status).toBe(201);
+    }
+
+    const response = await call(
+      db,
+      `${h.tenantPath}/report?from=2026-11-14&to=2026-11-17&group_by=member`,
+      { cookie: owner.cookie },
+    );
+    expect(response.status).toBe(200);
+    const report = (await j(response)).report as Json;
+    expect(report.groups).toHaveLength(1);
+    const group = report.groups[0] as Json;
+    expect(group).toMatchObject({
+      key: owner.accountId,
+      seconds: 3600,
+      rounded_seconds: 3600,
+      cost_cents: 6000,
+      entries: 1,
+    });
+    expect(report.totals).toEqual({
+      seconds: 3600,
+      rounded_seconds: 3600,
+      cost_cents: 6000,
+      entries: 1,
+    });
+    expect(group.expected_seconds).toBe(expectedDays * 8 * 3600);
+  });
+
   it("aggregates time with costs, exports CSV and prints HTML", async () => {
     const db = new FakeDb();
     const owner = await setupOwner(db);
